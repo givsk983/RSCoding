@@ -6,15 +6,15 @@ import { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell, utilityP
 
 const root = join(import.meta.dirname, "..");
 const ORIGIN = `http://127.0.0.1:${process.env.PORT ?? 4317}`;
-/** 渐识存东西的地方：data 是聊天记录和登录凭证，window 是窗口自己的东西（大小、上次选的模型）。试跑时可以换到别处。 */
+/** 渐识渐行存东西的地方：data 是聊天记录和登录凭证，window 是窗口自己的东西（大小、上次选的模型）。试跑时可以换到别处。 */
 const home = process.env.JIANSHI_HOME ?? join(app.getPath("appData"), "jianshi");
 /** 源代码所在的文件夹，打包时写进去的（desktop/build.js）。 */
 const { source } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
 mkdirSync(join(home, "window"), { recursive: true, mode: 0o700 });
 app.setPath("userData", join(home, "window"));
-app.setName("渐识");
-app.setAboutPanelOptions({ applicationName: "渐识", applicationVersion: app.getVersion(), version: "", copyright: "自己用的多模型聊天 app，记录存在这台电脑上。" });
+app.setName("渐识渐行");
+app.setAboutPanelOptions({ applicationName: "渐识渐行", applicationVersion: app.getVersion(), version: "", copyright: "自己用的多模型聊天 app，记录存在这台电脑上。" });
 
 const MAX_LOG_BYTES = 1_000_000;
 
@@ -30,7 +30,7 @@ function openLog() {
   const file = join(home, "log.txt");
   if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) renameSync(file, join(home, "log-old.txt"));
   const log = createWriteStream(file, { flags: "a", mode: 0o600 });
-  log.write(`\n—— ${new Date().toLocaleString("zh-CN")} 打开渐识 ——\n`);
+  log.write(`\n—— ${new Date().toLocaleString("zh-CN")} 打开渐识渐行 ——\n`);
   return log;
 }
 
@@ -38,7 +38,7 @@ function startServer() {
   // 从访达打开时，系统给的 PATH 很短，找不到 node、npm 这些工具，AI 跑测试会用到。
   const PATH = [process.env.PATH, join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean).join(":");
   server = utilityProcess.fork(join(root, "src", "server.ts"), [], {
-    serviceName: "渐识后台",
+    serviceName: "渐识渐行后台",
     stdio: "pipe",
     env: {
       ...process.env, PATH, LANG: process.env.LANG ?? "zh_CN.UTF-8",
@@ -53,7 +53,7 @@ function startServer() {
   server.on("exit", () => {
     serverRunning = false;
     if (quitting) app.quit();
-    else fail("渐识的后台停了", `重新打开渐识就好，聊天记录都还在。\n\n如果总是这样，原因写在这个文件的最后：\n${join(home, "log.txt")}`);
+    else fail("渐识渐行的后台停了", `重新打开渐识渐行就好，聊天记录都还在。\n\n如果总是这样，原因写在这个文件的最后：\n${join(home, "log.txt")}`);
   });
 }
 
@@ -70,11 +70,11 @@ async function onServerMessage(message) {
   if (message.type === "ready") {
     openWindow();
   } else if (message.type === "port-busy") {
-    fail("渐识没能打开", message.byJianshi
-      ? "渐识已经在“启动.command”的窗口里开着了。关掉那个窗口，再打开渐识。"
-      : `它要用的 ${new URL(ORIGIN).port} 端口被别的程序占着。重启电脑，再打开渐识。`);
+    fail("渐识渐行没能打开", message.byJianshi
+      ? "渐识渐行已经在“启动.command”的窗口里开着了。关掉那个窗口，再打开渐识渐行。"
+      : `它要用的 ${new URL(ORIGIN).port} 端口被别的程序占着。重启电脑，再打开渐识渐行。`);
   } else if (message.type === "in-use") {
-    fail("渐识已经开着了", "可能开在“启动.command”的窗口里，或者开在 Claude 的预览面板里。关掉那一份，再打开渐识。");
+    fail("渐识渐行已经开着了", "可能开在“启动.command”的窗口里，或者开在 Claude 的预览面板里。关掉那一份，再打开渐识渐行。");
   } else if (message.type === "pick-folder") {
     showWindow();
     const { filePaths } = await dialog.showOpenDialog(win, {
@@ -92,7 +92,7 @@ async function onServerMessage(message) {
 const inPage = (code) => win?.webContents.executeJavaScript(code).catch(() => {});
 const click = (id) => () => { showWindow(); inPage(`document.getElementById("${id}").click()`); };
 
-/** 网页链接都用平时的浏览器打开，窗口里只显示渐识自己。 */
+/** 网页链接都用平时的浏览器打开，窗口里只显示渐识渐行自己。 */
 function openOutside(url) {
   if (/^https?:\/\//.test(url)) shell.openExternal(url);
 }
@@ -109,7 +109,7 @@ function openWindow() {
   win = new BrowserWindow({
     name: "main", windowStatePersistence: true,
     width: 1180, height: 800, minWidth: 820, minHeight: 560,
-    title: "渐识", titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 18 },
+    title: "渐识渐行", titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 18 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e0e0e" : "#ffffff",
     show: false,
   });
@@ -153,11 +153,11 @@ function openWindow() {
 
 const line = { type: "separator" };
 const menu = () => Menu.buildFromTemplate([
-  { label: "渐识", submenu: [
-    { role: "about", label: "关于渐识" }, line,
+  { label: "渐识渐行", submenu: [
+    { role: "about", label: "关于渐识渐行" }, line,
     { label: "设置…", accelerator: "Cmd+,", click: click("open-settings") }, line,
-    { role: "hide", label: "隐藏渐识" }, { role: "hideOthers", label: "隐藏其他" }, { role: "unhide", label: "全部显示" }, line,
-    { role: "quit", label: "退出渐识" },
+    { role: "hide", label: "隐藏渐识渐行" }, { role: "hideOthers", label: "隐藏其他" }, { role: "unhide", label: "全部显示" }, line,
+    { role: "quit", label: "退出渐识渐行" },
   ] },
   { label: "文件", submenu: [
     { label: "新对话", accelerator: "Cmd+N", click: click("new-chat") },

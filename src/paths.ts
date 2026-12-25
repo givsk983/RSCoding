@@ -2,9 +2,9 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** 正在运行的这份渐识所在的文件夹。装成 app 后，它在 app 里面。 */
+/** 正在运行的这份渐识渐行所在的文件夹。装成 app 后，它在 app 里面。 */
 const root = join(import.meta.dirname, "..");
-/** 渐识的源代码所在的文件夹。装成 app 后，由外壳告诉我们。 */
+/** 渐识渐行的源代码所在的文件夹。装成 app 后，由外壳告诉我们。 */
 export const sourceDir = process.env.JIANSHI_SOURCE ?? root;
 
 export const publicDir = join(root, "public");
@@ -16,7 +16,7 @@ export const emptyDir = join(dataDir, "empty");
 
 /** 让 AI 动手时，每个任务的副本放在这里。 */
 export const jobsDir = join(dataDir, "jobs");
-/** 每个项目的历史版本，放在渐识自己的 git 仓库里。 */
+/** 每个项目的历史版本，放在渐识渐行自己的 git 仓库里。 */
 export const projectsDir = join(dataDir, "projects");
 /** 聊天数据的自动备份。 */
 export const backupsDir = join(dataDir, "backups");

@@ -113,7 +113,7 @@ export async function fileAt(root: string, path: string) {
   }
 }
 
-/** 列出项目里的文件，按 .gitignore 和 SKIP 跳过。dir 里会建一个只属于渐识的 git 仓库。 */
+/** 列出项目里的文件，按 .gitignore 和 SKIP 跳过。dir 里会建一个只属于渐识渐行的 git 仓库。 */
 async function listFiles(root: string, dir: string): Promise<string[]> {
   const gitDir = join(dir, "git");
   if (!existsSync(gitDir)) await git(["init", "--quiet", "--bare", gitDir], dir);

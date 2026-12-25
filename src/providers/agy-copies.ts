@@ -1,4 +1,4 @@
-// Antigravity 会把每次对话另存一份，没有开关能关掉。渐识用完就删掉自己产生的那几份，用户自己在 Antigravity 里的对话不碰。
+// Antigravity 会把每次对话另存一份，没有开关能关掉。渐识渐行用完就删掉自己产生的那几份，用户自己在 Antigravity 里的对话不碰。
 import { execFile } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";

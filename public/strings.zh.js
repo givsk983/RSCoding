@@ -1,6 +1,6 @@
 // 界面上的所有文字都在这里。以后加英文、韩文时，照着这个文件再写一份。
 export default {
-  appName: "渐识",
+  appName: "渐识渐行",
   newChat: "新对话",
   conversations: "对话",
   /** 从几点开始，说哪一句。 */
@@ -109,7 +109,7 @@ export default {
     newTitle: "想一起聊开什么？",
     newIntro: "写下一个项目或功能，几位 AI 会轮流发言、互相接话。新点子会自动记进思维导图和待办。",
     topic: "项目或功能",
-    topicPlaceholder: "例如：渐识，一个会认识你的多模型聊天 app",
+    topicPlaceholder: "例如：渐识渐行，一个会认识你的多模型聊天 app",
     background: "现在的样子（可以不写）",
     backgroundPlaceholder: "已经有哪些功能、给谁用、卡在哪里、有什么限制。可以直接粘贴项目说明。",
     backgroundHint: "写得越清楚，AI 越不会提你已经做过的东西。这段会发给在座的每一位 AI。",
@@ -254,7 +254,7 @@ export default {
     discard: "不要了",
     discardConfirm: "不要这次的成果？副本会删除，你的项目不受影响。",
     applied: "改动已经放进你的项目。",
-    appliedSelf: "改动已经放进渐识自己。先退出渐识，再双击渐识文件夹里的“打包.command”，装好就会生效。",
+    appliedSelf: "改动已经放进渐识渐行自己。先退出渐识渐行，再双击渐识渐行文件夹里的“打包.command”，装好就会生效。",
     merged: (files) => `有的文件你的项目后来也改过，两边的改动已经自动合到一起：${files}。最好打开看一眼。`,
     clash: (files) => `还没采用成：你的项目后来也改了同一处，直接放进去会弄丢一边：${files}。`,
     clashHint: "你的项目一个字都没变。可以让 AI 在副本里把两边合起来，合好了你再看、再采用。",
@@ -342,7 +342,7 @@ export default {
     bad_output: "整理的模型没有按要求返回结果，请再试一次。",
     already_answering: "上一条还在回答，请等它写完或先停止。",
     too_long: "内容太多了，请少发几张图片或分几次发。",
-    offline: "连不上渐识的后台。请退出渐识，再重新打开。",
+    offline: "连不上渐识渐行的后台。请退出渐识渐行，再重新打开。",
     unknown: "出了点问题，请重试。",
   },
 };

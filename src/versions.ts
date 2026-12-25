@@ -1,5 +1,5 @@
 // 项目的历史版本：每次采用、撤销、退回前后各存一份，以后随时能退回去。
-// 存在渐识自己的 git 仓库里（data/projects/），不碰用户项目里的 .git，也不需要用户懂 git。
+// 存在渐识渐行自己的 git 仓库里（data/projects/），不碰用户项目里的 .git，也不需要用户懂 git。
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";

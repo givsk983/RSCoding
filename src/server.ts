@@ -494,7 +494,7 @@ server.on("error", async (error: NodeJS.ErrnoException) => {
 
 server.listen(PORT, HOST, () => {
   if (!lockData()) {
-    console.error("渐识已经在别的地方开着了，这一份没有启动。");
+    console.error("渐识渐行已经在别的地方开着了，这一份没有启动。");
     tellShell({ type: "in-use" });
     // 有外壳时，由外壳说明原因再关掉；没有时直接退出。
     if (!inApp) process.exit(1);

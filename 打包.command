@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 改过渐识的代码以后，双击这个文件，重新打包并装进“应用程序”。聊天记录不受影响。
+# 改过渐识渐行的代码以后，双击这个文件，重新打包并装进“应用程序”。聊天记录不受影响。
 cd "${0:A:h}" || exit 1
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
 
@@ -8,4 +8,4 @@ if ! command -v node >/dev/null; then
   exit 1
 fi
 [[ -d node_modules/@electron/packager ]] || npm install || exit 1
-node desktop/build.js && open -a "/Applications/渐识.app"
+node desktop/build.js && open -a "/Applications/渐识渐行.app"

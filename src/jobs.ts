@@ -76,7 +76,7 @@ const live = new Map<string, { abort: AbortController; steps: Step[] }>();
 const jobDir = (id: string) => join(jobsDir, id);
 const work = (id: string) => join(jobDir(id), "work");
 
-/** 页面要显示的任务。self：改的是渐识自己，采用后要重新打包安装。 */
+/** 页面要显示的任务。self：改的是渐识渐行自己，采用后要重新打包安装。 */
 export const jobsState = (boardId: string) =>
   listJobs(boardId).map((job) => ({ ...job, steps: live.get(job.id)?.steps ?? [], self: job.folder === sourceDir }));
 

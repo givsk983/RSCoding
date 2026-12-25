@@ -4,11 +4,11 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, r
 import { join } from "node:path";
 
 const fakes = join(import.meta.dirname, "fakes");
-/** 渐识的源代码在哪里。 */
+/** 渐识渐行的源代码在哪里。 */
 export const APP = join(import.meta.dirname, "..");
 const server = join(APP, "src", "server.ts");
 
-/** 临时文件夹。不能用系统默认的那个，它在 /private/var 里，渐识不许把那里当项目。 */
+/** 临时文件夹。不能用系统默认的那个，它在 /private/var 里，渐识渐行不许把那里当项目。 */
 const base = process.env.JIANSHI_TEST_DIR ?? "/tmp/jianshi-check";
 mkdirSync(base, { recursive: true });
 export const root = realpathSync(base);

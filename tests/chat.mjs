@@ -1,6 +1,6 @@
 import {start,checker,ALL} from "./lib.mjs";const {ok,end}=checker("完整流程"),a=await start("flow",4401);
 const st=await a.get("/api/state");ok(st.models.length===12&&st.models.every(s=>s.available),"三家的型号都可用",st.models);ok(st.maxSeats===4,"最多四位");
-const {id}=await a.json("/api/boards",{topic:" 渐识 ",background:"已有聊天"});
+const {id}=await a.json("/api/boards",{topic:" 渐识渐行 ",background:"已有聊天"});
 let s=await a.drive(id,"round",{text:"",seats:ALL}),ev=s.events;
 ok(s.run===null,"结束状态");ok(s.messages.length===4,"四条发言",s.messages.length);ok(new Set(s.messages.map(m=>m.angle)).size===4,"角度各不相同");
 ok(s.messages[3].content.includes("时间线")&&s.messages[2].content.includes("拍板"),"GPT、Gemini 内容");ok(s.failures.length===0,"无失败",s.failures);
