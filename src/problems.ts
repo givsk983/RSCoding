@@ -1,6 +1,6 @@
 // AI 动手时报告的问题：从它说的话里挑出来，显示在讨论里，也讲给在座的 AI 听。
 import { addProblem, type Job, listProblems, type Problem } from "./db.ts";
-import { redact } from "./redact.ts";
+import { clip, splitMarks } from "./marks.ts";
 
 const MARK = "【问题】";
 const MAX_TITLE = 60;
@@ -12,7 +12,7 @@ const MAX_PER_TURN = 5;
 export const reportGuide = `报告问题：
 遇到下面三种情况，单独写一行报告。写法是${MARK}加一个 JSON，写在同一行，不要放进列表或代码块：
 ${MARK}{"kind":"found","title":"…","detail":"…"}
-- kind 有三种：stuck 这件事做不下去，或者只做成了一部分；decide 有个选择应该由用户来定；found 发现了和这件事无关的毛病，你没有动它。
+- kind 有三种：stuck 这件事做不下去，或者只做成了一部分；decide 有个选择应该由用户来定，但不用等回答，你已经先按一种做了；found 发现了和这件事无关的毛病，你没有动它。
 - title：一句话说清楚是什么问题，不超过 30 个字。
 - detail：不超过 150 字。写用户会看到什么影响；decide 要写清楚有哪几种选法，你暂时按哪一种做的。
 - found 一发现就报告，然后接着做你的事；stuck 和 decide 在最后报告。
@@ -22,39 +22,16 @@ ${MARK}{"kind":"found","title":"…","detail":"…"}
 
 type Report = Pick<Problem, "kind" | "title" | "detail">;
 
-const clip = (value: unknown, max: number) => (typeof value === "string" ? [...redact(value.trim())].slice(0, max).join("") : "");
-
-/** 从开头取出一个 JSON，返回它和它的长度。 */
-function leadingJson(text: string): { value: any; length: number } | undefined {
-  if (!text.startsWith("{")) return undefined;
-  for (let end = text.indexOf("}"); end >= 0; end = text.indexOf("}", end + 1)) {
-    try {
-      return { value: JSON.parse(text.slice(0, end + 1)), length: end + 1 };
-    } catch { /* 这个括号还不是结尾 */ }
-  }
-  return undefined;
-}
-
 /** 把报告的问题挑出来，剩下的是说给用户听的话。没按格式写的，整行当作标题，不丢掉。 */
 export function splitProblems(text: string): { rest: string; reports: Report[] } {
-  const reports: Report[] = [];
-  let rest = "";
-  for (;;) {
-    const mark = text.match(new RegExp(`^[ \\t>*\\-\`]*${MARK}[ \\t]*\\n?`, "m"));
-    if (!mark) break;
-    rest += text.slice(0, mark.index);
-    text = text.slice(mark.index! + mark[0].length);
-    const json = leadingJson(text);
-    const line = text.split("\n", 1)[0];
-    const { kind, title, detail } = json?.value ?? { title: line };
-    text = text.slice(json?.length ?? line.length).replace(/^[ \t*`]*/, "");
-    const report: Report = {
+  const { rest, found } = splitMarks(text, MARK);
+  const reports = found.map(({ value, line }): Report => {
+    const { kind, title, detail } = value ?? { title: line };
+    return {
       kind: ["stuck", "decide", "found"].includes(kind) ? kind : "found", title: clip(title, MAX_TITLE), detail: clip(detail, MAX_DETAIL),
     };
-    if (report.title) reports.push(report);
-  }
-  // 整段都是报告时，可能剩下空的代码块。
-  return { rest: (rest + text).replace(/^```\w*\s*```$/gm, "").replace(/\n{3,}/g, "\n\n").trim(), reports };
+  });
+  return { rest, reports: reports.filter(({ title }) => title) };
 }
 
 const squash = (text: string) => text.replace(/[\s，。、,.!！]+/g, "");

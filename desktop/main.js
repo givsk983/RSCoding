@@ -2,7 +2,7 @@
 import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeTheme, Notification, session, shell, utilityProcess } from "electron";
 
 const root = join(import.meta.dirname, "..");
 const ORIGIN = `http://127.0.0.1:${process.env.PORT ?? 4317}`;
@@ -81,10 +81,32 @@ async function onServerMessage(message) {
       message: message.prompt, buttonLabel: "选这个", properties: ["openDirectory", "createDirectory"],
     });
     server.postMessage({ type: "answer", id: message.id, folder: filePaths[0] });
+  } else if (message.type === "notify") {
+    notify(message);
   } else if (message.type === "signin") {
     showWindow();
     inPage(`window.dispatchEvent(new CustomEvent("signin", { detail: ${JSON.stringify(message.outcome)} }))`);
   }
+}
+
+const notices = new Set(); // 不留着的话会被回收，点了就没反应
+
+/** AI 做完了、有事要问、没做成时，发系统通知。用户正看着渐识渐行就不发。第一次发时，系统会问用户同不同意。 */
+function notify({ title, body, board }) {
+  if (win?.isFocused()) return;
+  app.dock.bounce("informational");
+  if (!Notification.isSupported()) return;
+  const notice = new Notification({ title, body });
+  const forget = () => notices.delete(notice);
+  notice.on("click", () => {
+    forget();
+    showWindow();
+    inPage(`window.dispatchEvent(new CustomEvent("open-work", { detail: ${JSON.stringify(board)} }))`);
+  });
+  notice.on("close", forget);
+  notice.on("failed", (_, error) => { forget(); console.error("通知没发出去：", error); });
+  notices.add(notice);
+  notice.show();
 }
 
 // ---------- 窗口 ----------

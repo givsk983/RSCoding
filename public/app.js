@@ -1,4 +1,4 @@
-import { closeBoard, redrawSeats, showBoard } from "/boards.js";
+import { closeBoard, redrawSeats, showBoard, showWork } from "/boards.js";
 import { showClues } from "/clues.js";
 import { ask, tell } from "/dialog.js";
 import { api, button, el, getJson, icon, readEvents, setIcon } from "/dom.js";
@@ -60,7 +60,7 @@ function sidebarItem(title, current, onOpen) {
 
 /** 项目名字旁边的小字：先说等用户看的，再说在忙的。 */
 function boardStatus(board) {
-  const status = ["ready", "running", "stopped"].find((name) => board[name]);
+  const status = ["asking", "ready", "running", "stopped"].find((name) => board[name]);
   return status ? [el("span", `status is-${status}`, t.boards.sidebar[status](board[status]))] : [];
 }
 
@@ -455,6 +455,14 @@ addEventListener("signin", async ({ detail }) => {
   if (!$("settings").hidden) openSettings();
   if (!$("board").hidden) redrawSeats();
   showSignInResult(detail);
+});
+
+// 点了系统通知：打开那个项目的“进展”。项目可能刚被删掉。
+addEventListener("open-work", async ({ detail }) => {
+  await refreshState().catch(() => {});
+  if (!state.boards.some(({ id }) => id === detail)) return;
+  if (boardId !== detail) await openBoard(detail);
+  showWork();
 });
 
 // ---------- 启动 ----------

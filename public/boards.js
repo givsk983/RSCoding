@@ -129,6 +129,7 @@ const seatsToSend = () => chosenSeats().map((one) => ({ id: one.id, effort: effo
 let drawSeats;
 /** 登录 ChatGPT 之后，让“谁坐在桌边”重新画一次。 */
 export const redrawSeats = () => drawSeats?.();
+export const showWork = () => { if (data?.board) showTab("work"); };
 
 function seatPicker(onChange) {
   const box = el("div", "seats");
@@ -645,8 +646,9 @@ function renderWork() {
   renderProgress();
   const open = data.problems.filter(({ status }) => status === "open").length;
   ui.tabs.talk.textContent = open ? s.talkWaiting(open) : s.tabs.talk;
+  const asking = data.jobs.filter((job) => job.asking).length;
   const waiting = data.jobs.filter(({ status }) => status === "ready").length;
-  ui.tabs.work.textContent = waiting ? s.workWaiting(waiting) : s.tabs.work;
+  ui.tabs.work.textContent = asking ? s.workAsking(asking) : waiting ? s.workWaiting(waiting) : s.tabs.work;
 }
 
 function renderProgress() {

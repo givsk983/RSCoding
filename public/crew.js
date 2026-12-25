@@ -1,15 +1,16 @@
 // 讨论页里“后面在干活的 AI”：谁在忙什么、报告了什么问题、当场派人去处理。
 import { errorText, field, openForm, textInput } from "/dialog.js";
 import { button, el } from "/dom.js";
-import { chosenWorker, stepText, workerPicker } from "/jobs.js";
+import { chosenWorker, stateOf, stepText, workerPicker } from "/jobs.js";
 import t from "/strings.zh.js";
 
 const s = t.crew;
-const ORDER = ["running", "ready", "stopped"];
+const ORDER = ["asking", "running", "ready", "stopped"];
 
 // ---------- 谁在忙什么 ----------
 
 function progress(job) {
+  if (job.asking) return s.asking(job.asking.text);
   if (job.status === "running") return job.steps.length ? stepText(job.steps.at(-1)) : t.jobs.preparing;
   if (job.status === "ready") return job.overlap.length ? s.clash : s.ready;
   return job.error ? errorText(new Error(job.error)) : s.stopped;
@@ -17,12 +18,12 @@ function progress(job) {
 
 /** box 是一个 details，展开还是收起由用户决定，重画时不变。 */
 export function renderCrew(box, context) {
-  const jobs = ORDER.flatMap((status) => context.data.jobs.filter((job) => job.status === status));
+  const jobs = ORDER.flatMap((status) => context.data.jobs.filter((job) => stateOf(job) === status));
   box.hidden = !jobs.length;
-  const counts = ORDER.map((status) => [status, jobs.filter((job) => job.status === status).length]);
+  const counts = ORDER.map((status) => [status, jobs.filter((job) => stateOf(job) === status).length]);
   const rows = el("div", "crew-rows");
   rows.append(...jobs.map((job) => {
-    const row = button("", () => context.goToJob(job.id), `crew-row is-${job.status}`);
+    const row = button("", () => context.goToJob(job.id), `crew-row is-${stateOf(job)}`);
     row.dataset.crew = job.id;
     row.append(el("strong", "", job.title), el("span", "muted", progress(job)));
     return row;
@@ -84,7 +85,7 @@ export function problemCard(problem, context) {
   } else if (status === "dropped") {
     row.append(el("span", "muted", s.dropped), act(s.reopen, "reopen", "link"));
   } else {
-    row.append(el("span", "muted", status === "done" ? s.done : s.handling[handler?.status] ?? s.handling.running));
+    row.append(el("span", "muted", status === "done" ? s.done : s.handling[handler && stateOf(handler)] ?? s.handling.running));
     if (handler) row.append(button(s.look, () => context.goToJob(handler.id), "link"));
   }
   node.append(error, row);
@@ -95,4 +96,4 @@ export function problemCard(problem, context) {
 
 /** 有变化才重画讨论，免得打断用户选文字。 */
 export const problemKey = (problem, { jobs }) =>
-  JSON.stringify([problem, ...[problem.job_id, problem.handler_id].map((id) => jobs.find((job) => job.id === id)?.status)]);
+  JSON.stringify([problem, ...[problem.job_id, problem.handler_id].map((id) => jobs.find((job) => job.id === id)).map((job) => job && stateOf(job))]);

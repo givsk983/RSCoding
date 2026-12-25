@@ -1,11 +1,11 @@
 // 头脑风暴：用户和几位 AI 围着一个项目轮流发言，每轮结束后由小模型把点子记成一棵树。
 import {
-  addBoardMessage, addIdea, type BoardMessage, deleteBoard, folderInUse, getBoard, getOverview, type Idea, ideaStatuses,
+  addBoardMessage, addIdea, type BoardMessage, deleteBoard, folderInUse, getBoard, getOverview, type Idea, ideaStatuses, type Job,
   listBoardMessages, listIdeas, listJobs, listProblems, markRecorded, setIdeaStatus, transaction,
 } from "./db.ts";
 import { correct, editsState, handedOver } from "./corrections.ts";
 import { emit } from "./events.ts";
-import { jobsState, removeJobs, versionsState } from "./jobs.ts";
+import { jobsState, questionOf, removeJobs, versionsState } from "./jobs.ts";
 import { type Chosen, extractors, models, type Provider, reader } from "./models.ts";
 import { lookAt } from "./overview.ts";
 import { problemLine } from "./problems.ts";
@@ -197,10 +197,15 @@ function recentDiscussion(id: string, messages: BoardMessage[]) {
 }
 
 const jobStates = { running: "正在做", ready: "做完了，等用户看", stopped: "停下了，没做完", applied: "已经放进项目" };
+/** 停下来问用户的，把问题也告诉在座的 AI，用户可能想先和它们商量。 */
+const stateOf = (job: Job) => {
+  const question = questionOf(job);
+  return question ? `停下来问用户：${question.text}` : jobStates[job.status];
+};
 
 /** 后面有谁在忙什么。 */
 function currentWork(id: string) {
-  const work = listJobs(id).filter(({ status }) => status !== "applied").map(({ title, status }) => ({ task: title, state: jobStates[status] }));
+  const work = listJobs(id).filter(({ status }) => status !== "applied").map((job) => ({ task: job.title, state: stateOf(job) }));
   return work.length ? { work } : {};
 }
 

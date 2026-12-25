@@ -3,17 +3,19 @@ import type { Effort } from "../models.ts";
 import { escapeMentions, findTool, runCli } from "./cli.ts";
 import { type ChatMessage, type ChatRequest, ProviderError } from "./types.ts";
 
-// 关掉记忆、设置、技能和外部连接，也不留会话文件。
+// 关掉记忆、设置、技能和外部连接。
 const ISOLATED = [
   "--safe-mode",
   "--setting-sources", "",
   "--strict-mcp-config",
   "--disable-slash-commands",
-  "--no-session-persistence",
   "--input-format", "stream-json",
   "--output-format", "stream-json",
   "--verbose",
 ];
+
+/** 用完就算，不把对话存在电脑上。 */
+const NO_RECORD = ["--no-session-persistence"];
 
 type Block =
   | { type: "text"; text: string }
@@ -70,6 +72,7 @@ export async function runClaude(
     "--tools", onSearch ? "WebSearch" : "",
     ...(onSearch ? ["--allowedTools", "WebSearch"] : []),
     "--include-partial-messages",
+    ...NO_RECORD,
     ...ISOLATED,
   ];
 
@@ -131,6 +134,8 @@ export interface WorkRequest {
   input: object;
   /** 项目副本所在的文件夹，AI 只能读写这里面的东西。 */
   cwd: string;
+  /** 对话的编号。resume 是接着那一段做；不给就用完不留。 */
+  session?: { id: string; resume: boolean };
   signal: AbortSignal;
   /** AI 每用一次工具就调用一次。 */
   onStep: (step: Step) => void;
@@ -141,9 +146,10 @@ export interface WorkRequest {
 /**
  * 让 Claude Code 在副本里看文件或动手改文件，返回它最后说的话。
  * 下面这组限制用真实的 Claude Code（2.1.358）逐项试过：读写副本以外的文件、联网、要求关掉沙盒重试，都会被拦住。
- * 改动任何一项之前，要重新试一遍。
+ * 改动任何一项之前，要重新试一遍。接着上次做时，这些限制照样要给，上次的不会自动带过来。
+ * 要接着做、但那段对话已经不在了，报错 session_missing。
  */
-export async function workWithClaude({ mode, model, effort, system, input, cwd, signal, onStep, onText }: WorkRequest): Promise<string> {
+export async function workWithClaude({ mode, model, effort, system, input, cwd, session, signal, onStep, onText }: WorkRequest): Promise<string> {
   const file = findTool("claude");
   if (!file) throw new ProviderError("claude_missing");
   const settings = {
@@ -178,6 +184,8 @@ export async function workWithClaude({ mode, model, effort, system, input, cwd, 
       "--permission-prompts", "none",
       "--settings", JSON.stringify(settings),
       "--max-turns", "80",
+      // 渐识渐行更新后，给 AI 的说明可能变了；不关掉的话，接着做时用的还是旧的那份。
+      ...(session ? [session.resume ? "--resume" : "--session-id", session.id, "--system-prompt-snapshot", "off"] : NO_RECORD),
       ...ISOLATED,
     ],
     input: { type: "user", message: { role: "user", content: [{ type: "text", text: escapeMentions(JSON.stringify(input)) }] } },
@@ -197,6 +205,7 @@ export async function workWithClaude({ mode, model, effort, system, input, cwd, 
     },
   });
   if (signal.aborted) return "";
+  if (session?.resume && /No conversation found/i.test(stderr)) throw new ProviderError("session_missing");
   if (result?.subtype === "error_max_turns") throw new ProviderError(mode === "work" ? "job_too_long" : "look_too_long");
   if (!result || result.is_error || result.subtype !== "success") {
     const text = result?.result || stderr;

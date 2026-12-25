@@ -15,6 +15,10 @@ if(args[args.indexOf("--tools")+1]==="Read,Glob,Grep"){
  if(files.includes("看坏.txt")){out({type:"result",subtype:"success",is_error:true,result:"You've hit your usage limit"});process.exit(1)}
  out({type:"result",subtype:"success",is_error:false,result:"### 已经做好的\n- 概况编号"+fs.readFileSync(process.env.HOME+"/looks.jsonl","utf8").trim().split("\n").length+"\n- 按钮"});process.exit(0)}
 if(args.includes("--permission-mode")){
+ // 和真的一样：对话存在个人文件夹里，找不到就报错
+ const of=n=>args.includes(n)?args[args.indexOf(n)+1]:null,resumed=of("--resume"),sid=resumed??of("--session-id"),C=process.env.HOME+"/.claude",P=C+"/projects/"+process.cwd().replace(/[^a-zA-Z0-9]/g,"-");
+ if(resumed&&!fs.existsSync(P+"/"+sid+".jsonl")){console.error("No conversation found with session ID: "+sid);out({type:"result",subtype:"error_during_execution",is_error:true});process.exit(1)}
+ if(sid){for(const d of [P,C+"/file-history/"+sid,C+"/session-env/"+sid])fs.mkdirSync(d,{recursive:true});fs.appendFileSync(P+"/"+sid+".jsonl",JSON.stringify(input)+"\n")}
  const {writeFileSync:w,readFileSync:r,rmSync,mkdirSync,symlinkSync,existsSync}=fs,tool=(name,i)=>out({type:"assistant",message:{content:[{type:"tool_use",name,input:i}]}}),cwd=process.cwd(),q=input.request;
  tool("Read",{file_path:cwd+"/index.html"});await sleep(40);
  const text=t=>out({type:"assistant",message:{content:[{type:"text",text:t}]}}),H=process.env.HOME,done=t=>{out({type:"result",subtype:"success",is_error:false,result:t});process.exit(0)};
@@ -22,6 +26,7 @@ if(args.includes("--permission-mode")){
   const mode=existsSync(H+"/merge-mode")?r(H+"/merge-mode","utf8").trim():"both";
   fs.appendFileSync(H+"/merges.jsonl",JSON.stringify({merge:input.merge,files:fs.readdirSync(cwd,{recursive:true}).sort(),texts:Object.fromEntries(input.merge.filter(m=>existsSync(m.path)).map(m=>[m.path,r(m.path,"utf8")]))})+"\n");
   if(mode==="slow"){tool("Bash",{command:"sleep",description:"慢慢合"});await sleep(8000)}
+  if(mode==="ask")done('【要问你】{"question":"留哪一边？","options":["你的","AI 的"]}');
   if(mode!=="bad")for(const {path,how} of input.merge){
    if(how==="text")w(path,r(path,"utf8").replace(/<<<<<<< 项目现在\r?\n([\s\S]*?)\|\|\|\|\|\|\| 开工时\r?\n[\s\S]*?=======\r?\n([\s\S]*?)>>>>>>> 你的改动\r?\n/g,"$1$2"));
    if(how==="blocked"&&existsSync(path+".mine"))fs.renameSync(path+".mine",path.replace(/(\.\w+)?$/,"-新$1"))
@@ -36,7 +41,7 @@ if(args.includes("--permission-mode")){
   if(q.includes("大小写")){fs.renameSync("Readme.md","README.md")}
   else if(q.includes("加忽略")){w(".gitignore","照片/\n")}
   else   if(q.includes("链接")){symlinkSync(process.env.HOME+"/outside","evil");rmSync("sub/深/说明.txt");symlinkSync(process.env.HOME+"/outside/x.txt","sub/深/说明.txt")}
-  else if(input.earlier){w("新文件.txt","第二版\n")}
+  else if(input.earlier||resumed){w("新文件.txt","第二版\n")}
   else{tool("Edit",{file_path:cwd+"/index.html"});w("index.html",r("index.html","utf8").replace("旧标题","新标题"));w("新文件.txt","第一版\n");mkdirSync("a/b",{recursive:true});w("a/b/c.js","1");if(existsSync("old.txt"))rmSync("old.txt");w(".env","SECRET=1");mkdirSync("node_modules/x",{recursive:true});w("node_modules/x/i.js","1");w(".gitignore",(existsSync(".gitignore")?r(".gitignore","utf8"):"")+"index.html\n")}
  }
  out({type:"result",subtype:"success",is_error:false,result:"**做好了**：标题换掉了。\n\n1. 打开 index.html\n2. 会看到新标题"});process.exit(0)}

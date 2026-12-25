@@ -122,6 +122,8 @@ h1 span:nth-child(odd) { opacity: .38; }
 .status.is-ready::before { background: var(--ready); }
 .status.is-running::before { background: none; border: 1.5px solid var(--muted); animation: breathe 2.4s ease-in-out infinite; }
 .status.is-stopped::before { background: var(--error); }
+.status.is-asking { color: var(--warn); font-weight: 500; }
+.status.is-asking::before { background: var(--warn); }
 #lists .hint { border: 0; background: none; border-radius: 9px; width: 100%; text-align: left; padding: 6px 10px; color: var(--muted); font-size: 13.5px; }
 #lists .hint:hover { background: var(--hover); color: var(--text); }
 /* 刻画在幕后进行：“关于我”放在角落，不做数字、红点之类的提醒。 */
@@ -330,6 +332,7 @@ label.seat { cursor: pointer; }
 .crew-row.is-ready::before { background: var(--ready); }
 .crew-row.is-running::before { background: none; border: 1.5px solid var(--muted); animation: breathe 2.4s ease-in-out infinite; }
 .crew-row.is-stopped::before { background: var(--error); }
+.crew-row.is-asking::before { background: var(--warn); }
 .crew-row strong { flex-shrink: 0; max-width: 45%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crew-row .muted { min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -404,12 +407,16 @@ label.seat { cursor: pointer; }
 .task:is(.is-done, .is-dropped) .task-text button { color: var(--muted); text-decoration: line-through; }
 
 .job { border: 1px solid var(--line); border-radius: 16px; background: var(--card); padding: 18px 22px; margin-bottom: 18px; transition: box-shadow .4s; }
-.job.is-ready { border-color: var(--text); }
+.job.is-ready, .job.is-asking { border-color: var(--text); }
 .job.found { box-shadow: 0 0 0 5px var(--bubble); }
 .job-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
 .job-head strong { font: 600 16px/1.5 var(--ui); }
 .job-head .muted { font-size: 13px; }
 .job.is-ready .job-head .muted { color: var(--ready); }
+.job.is-asking .job-head .muted { color: var(--warn); }
+.job .question { font: 600 16px/1.6 var(--ui); margin-top: 12px; }
+.job .answers { flex-wrap: wrap; margin-top: 12px; }
+.job .said { overflow-wrap: anywhere; white-space: pre-wrap; }
 .job p { margin: 8px 0 0; }
 .job .body { font-size: 15px; line-height: 1.85; margin-top: 6px; }
 .job .body p { margin: .6em 0; }

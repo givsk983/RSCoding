@@ -20,7 +20,7 @@ ok((await go("/jobs",{idea,model:M}))?.error==="job_pending","没处理完不能
 // 用户自己打开副本乱动，不影响要采用的内容
 await go(`/jobs/${j.id}/reveal`);ok(r(a.home+"/open.log","utf8").trim()===wd,"打开副本");w(wd+"/index.html","乱改");
 // 再改改
-await go(`/jobs/${j.id}/continue`,{text:"再来"});w(wd+"/index.html","<h1>新标题</h1>\n<p>保留</p>\n");s=await W.until(d=>d.jobs[0].status==="ready"&&d.jobs[0].turns.length===2);j=s.jobs[0];ok((await a.json(`${B}/jobs/${j.id}/diff`,{path:"新文件.txt"})).diff.includes("+第二版"),"再改后更新");const c2=JSON.parse(a.calls().at(-1).text);ok(c2.earlier.length===1&&c2.earlier[0].summary.includes("做好了")&&c2.request==="再来","带上之前的总结",c2);
+await go(`/jobs/${j.id}/continue`,{text:"再来"});w(wd+"/index.html","<h1>新标题</h1>\n<p>保留</p>\n");s=await W.until(d=>d.jobs[0].status==="ready"&&d.jobs[0].turns.length===2);j=s.jobs[0];ok((await a.json(`${B}/jobs/${j.id}/diff`,{path:"新文件.txt"})).diff.includes("+第二版"),"再改后更新");const c2=JSON.parse(a.calls().at(-1).text);ok(c2.request==="再来"&&!c2.earlier&&!c2.task&&!c2.interrupted,"接着上次的对话做，不用再交代一遍",c2);
 // 冲突：有一个文件后来变过，就什么都不动
 w(F+"/old.txt","我后来改的\n");const mid=snap();let e=await go(`/jobs/${j.id}/apply`);ok(e?.error==="job_conflict"&&e.files.join()==="old.txt","发现冲突",e);ok(snap()===mid,"冲突时什么都没改");w(F+"/old.txt","要删的\n");
 w(F+"/新文件.txt","我自己建的");e=await go(`/jobs/${j.id}/apply`);ok(e?.files?.join()==="新文件.txt","不覆盖你新建的同名文件",e);(await import("node:fs")).rmSync(F+"/新文件.txt");

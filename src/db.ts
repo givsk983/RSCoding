@@ -531,7 +531,8 @@ const boardStatements = {
     SELECT b.id, b.topic,
       (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'running') AS running,
       (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'ready') AS ready,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped') AS stopped
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND j.turns ->> '$[#-1].question' IS NOT NULL) AS asking,
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND j.turns ->> '$[#-1].question' IS NULL) AS stopped
     FROM boards b
     ORDER BY COALESCE((SELECT MAX(m.created_at) FROM board_messages m WHERE m.board_id = b.id), b.created_at) DESC`),
   get: db.prepare("SELECT * FROM boards WHERE id = ?"),
@@ -554,8 +555,8 @@ const boardStatements = {
   deleteIdea: db.prepare("DELETE FROM ideas WHERE id = ? AND board_id = ?"),
 };
 
-/** 侧栏要显示的：每个项目后面有几个 AI 在忙、几件等用户看、几件停下了。 */
-export type BoardItem = Pick<Board, "id" | "topic"> & { running: number; ready: number; stopped: number };
+/** 侧栏要显示的：每个项目后面有几个 AI 在忙、几件等用户看、几件在等用户回答、几件停下了。 */
+export type BoardItem = Pick<Board, "id" | "topic"> & { running: number; ready: number; asking: number; stopped: number };
 
 export function listBoards(): BoardItem[] {
   return boardStatements.list.all() as unknown as BoardItem[];
@@ -663,6 +664,15 @@ export function markRecorded(messageId: string): void {
 
 // ---------- 让 AI 动手 ----------
 
+/** AI 停下来问用户的一件事。 */
+export interface Question {
+  text: string;
+  /** 给用户点的几种选法，可能没有。 */
+  options: string[];
+  /** 问题前面的说明。 */
+  note: string;
+}
+
 export interface Job {
   id: string;
   board_id: string;
@@ -675,8 +685,8 @@ export interface Job {
   folder: string;
   /** 正在做、做完等用户看、中途停下、已经采用。 */
   status: "running" | "ready" | "stopped" | "applied";
-  /** 每次交代的话和它做完后的总结。有 merge 的那次，是在处理和项目撞车的地方。 */
-  turns: { request: string; summary: string; merge?: Clash[] }[];
+  /** 每次交代的话和它做完后的总结。有 merge 的那次，是在处理和项目撞车的地方；有 question 的那次没有总结，它停下来等用户回答。 */
+  turns: { request: string; summary: string; merge?: Clash[]; question?: Question }[];
   changes: Change[];
   /** 停下的原因，对应 strings 里的 errors；用户自己停的为 null。 */
   error: string | null;

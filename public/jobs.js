@@ -68,6 +68,9 @@ function openStart(idea, context) {
 /** “进展”里正在处理的任务，一件一张卡片。 */
 export const renderJobs = (context) => context.data.jobs.map((job) => card(job, context));
 
+/** 现在怎么样了。停下来问用户的，单独算一种。 */
+export const stateOf = (job) => (job.asking ? "asking" : job.status);
+
 export const stepText = ({ kind, detail }) => s.steps[kind](detail);
 
 const stepRows = ({ steps }) =>
@@ -131,20 +134,20 @@ function confirmBack(version, changes, context) {
 }
 
 function card(job, context) {
-  const node = el("article", `job is-${job.status}`);
+  const node = el("article", `job is-${stateOf(job)}`);
   node.dataset.job = job.id;
   const head = el("div", "job-head");
-  head.append(el("strong", "", job.title), el("span", "muted", `${context.modelName(job.model)} · ${s.statuses[job.status]}`));
+  head.append(el("strong", "", job.title), el("span", "muted", `${context.modelName(job.model)} · ${s.statuses[stateOf(job)]}`));
   node.append(head);
 
   const error = el("p", "error act-error", errors.get(job.id) ?? "");
-  const act = (action, label, className) => button(label, async (event) => {
+  const act = (action, label, className, body) => button(label, async (event) => {
     const { target } = event;
     target.disabled = true;
     errors.delete(job.id);
     error.textContent = "";
     try {
-      await context.act(`jobs/${job.id}/${action}`);
+      await context.act(`jobs/${job.id}/${action}`, body);
     } catch (failure) {
       // 采用时撞车的，卡片会重画，里面写着是哪些文件、怎么办，不用再报一遍。
       if (action === "apply" && failure.files) return;
@@ -155,13 +158,16 @@ function card(job, context) {
     }
     target.disabled = false;
   }, className);
-  const openAgain = (title, text = "") => {
-    const request = textInput(text, 10000, 5, s.againPlaceholder);
-    openForm(title, [field(s.again, request)], async () => {
-      await context.act(`jobs/${job.id}/continue`, { text: request.value });
+  /** 写几句话给它。say 是插话，continue 是接着做。 */
+  const write = (action, title, label, { text = "", placeholder = s.againPlaceholder, hint, required = false } = {}) => {
+    const request = textInput(text, 10000, 5, placeholder);
+    request.required = required;
+    openForm(title, [field(label, request), ...(hint ? [el("p", "muted small", hint)] : [])], async () => {
+      await context.act(`jobs/${job.id}/${action}`, { text: request.value });
       forget(job.id);
-    }, s.go);
+    }, action === "say" ? s.saySend : s.go);
   };
+  const openAgain = (title, text = "") => write("continue", title, s.again, { text });
   const again = (label, title) => button(label, () => openAgain(title));
   const row = el("div", "row job-actions");
 
@@ -169,8 +175,28 @@ function card(job, context) {
     forget(job.id); // 重新开始做了，之前看过的对比和报错都作废
     const steps = el("ul", "steps");
     steps.append(...stepRows(job));
+    const { request } = job.turns.at(-1);
+    if (job.turns.length > 1 && request) node.append(el("p", "muted said", s.youSaid(request)));
     node.append(steps);
-    row.append(act("stop", t.stop));
+    row.append(
+      button(s.say, () => write("say", s.say, s.sayLabel, { placeholder: s.sayPlaceholder, hint: s.sayHint, required: true })), act("stop", t.stop),
+    );
+  } else if (job.asking) {
+    const { text, note, options } = job.asking;
+    if (note) {
+      const body = el("div", "body");
+      body.innerHTML = renderMarkdown(note);
+      node.append(body);
+    }
+    node.append(el("p", "question", text));
+    const answers = el("div", "row answers");
+    answers.append(
+      ...options.map((option) => act("continue", option, "", { text: option })),
+      act("continue", s.youDecide, "", { text: s.youDecideText }),
+      button(s.ownAnswer, () => write("continue", text, s.ownAnswerLabel, { placeholder: s.ownAnswerPlaceholder, required: true })),
+    );
+    node.append(answers);
+    row.append(button(t.crew.discuss, () => context.discuss(t.crew.discussText(text)), "link"));
   } else {
     if (job.status === "stopped") node.append(el("p", "error", job.error ? errorText(new Error(job.error)) : s.stoppedByYou));
     else {
@@ -194,17 +220,17 @@ function card(job, context) {
       if (job.overlap.length) node.append(el("p", "muted", s.merged(job.overlap.join("、"))));
       row.append(act("undo", s.undo), act("dismiss", s.dismiss));
     }
-    if (job.status !== "applied") {
-      row.append(button(s.discard, async () => {
-        if (!await ask(s.discardConfirm, s.discard)) return;
-        try {
-          await context.act(`jobs/${job.id}/discard`);
-          forget(job.id);
-        } catch (failure) {
-          error.textContent = errorText(failure);
-        }
-      }, "link delete"));
-    }
+  }
+  if (job.status === "ready" || job.status === "stopped") {
+    row.append(button(s.discard, async () => {
+      if (!await ask(s.discardConfirm, s.discard)) return;
+      try {
+        await context.act(`jobs/${job.id}/discard`);
+        forget(job.id);
+      } catch (failure) {
+        error.textContent = errorText(failure);
+      }
+    }, "link delete"));
   }
   for (const { id, kind, title } of context.data.problems.filter((item) => item.job_id === job.id && item.status === "open")) {
     const line = el("p", "reported");
