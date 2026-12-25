@@ -47,10 +47,25 @@ export async function chatWithGemini({ system, messages, ...request }: ChatReque
   });
 }
 
+/** 用户点停止时，最多等这么久，让它报出对话的编号。 */
+const ID_WAIT_MS = 2000;
+
 /** 没传 onSearch 时，一发现它动用工具就停下。 */
 export async function runGemini({ model, effort, prompt, signal, onText, onSearch }: TextRequest): Promise<void> {
   const file = findTool("agy");
   if (!file) throw new ProviderError("gemini_missing");
+  if (signal.aborted) return;
+
+  // 它一启动就会另存一份对话，过一会儿才报出编号。不等编号就停，那一份就没人知道，删不掉了。
+  const stop = new AbortController();
+  const stopNow = () => stop.abort();
+  let waiting: NodeJS.Timeout | undefined;
+  const onAbort = () => {
+    if (copy !== undefined) return stopNow();
+    waiting = setTimeout(stopNow, ID_WAIT_MS);
+    process.once("exit", stopNow); // 正好在这时退出 app，也不能让它自己在后面跑
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
 
   const misuse = new AbortController();
   let copy: unknown;
@@ -65,7 +80,7 @@ export async function runGemini({ model, effort, prompt, signal, onText, onSearc
       "--settings", settings,
       "--disable-slash-commands",
     ],
-    signal: AbortSignal.any([signal, misuse.signal]),
+    signal: AbortSignal.any([stop.signal, misuse.signal]),
     input: { event: "user", message: { content: prompt } },
     failCode: "gemini_failed",
     onEvent: ({ event, conversation_id: id, step_update: update, result: end }) => {
@@ -73,6 +88,7 @@ export async function runGemini({ model, effort, prompt, signal, onText, onSearc
       if (event === "init") {
         copy = id;
         noteCopy(id);
+        if (signal.aborted) stopNow();
       } else if (update?.tool_name || update?.step_type === "tool" || update?.step_type === "subagent") {
         if (!onSearch) misuse.abort();
         else if (update.tool_name === "search_web" && update.state === "ACTIVE") onSearch();
@@ -84,7 +100,12 @@ export async function runGemini({ model, effort, prompt, signal, onText, onSearc
         result = end;
       }
     },
-  }).finally(() => { void cleanCopies(copy); });
+  }).finally(() => {
+    clearTimeout(waiting);
+    signal.removeEventListener("abort", onAbort);
+    process.removeListener("exit", stopNow);
+    void cleanCopies(copy);
+  });
 
   if (signal.aborted) return;
   if (misuse.signal.aborted) throw new ProviderError("gemini_tool");

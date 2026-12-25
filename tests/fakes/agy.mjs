@@ -19,13 +19,13 @@ const keep=x=>{fs.mkdirSync(`${A}/brain/${x}/.system_generated`,{recursive:true}
 const save=()=>{fs.mkdirSync(A+"/conversations",{recursive:true});fs.writeFileSync(file(id),JSON.stringify({subs}))};
 if(mode==="login"){console.error("Error: authentication required");process.exit(1)}
 if(mode==="model"){console.error("invalid model selection (--model x): model x is not recognized as a known model\nAvailable models: a, b (quota)");process.exit(1)}
-save();keep(id);out({event:"init",init:{cwd:process.cwd(),tools:["search_web"],permission_mode:"strict"}});
+save();keep(id);if(mode==="early"){fs.writeFileSync(H+"/early-"+process.pid,"");await sleep(500)}out({event:"init",init:{cwd:process.cwd(),tools:["search_web"],permission_mode:"strict"}});
 if(mode==="quota"){out({event:"result",result:{status:"ERROR",response:"",error:"RESOURCE_EXHAUSTED: quota exceeded"}});process.exit(1)}
 if(mode==="nodelta"){out({event:"result",result:{status:"SUCCESS",response:"只有最后结果"}});process.exit(0)}
 const step=(i,state,t)=>out({event:"step_update",step_update:{step_index:i,state,step_type:"agent_response",...(t&&{text_delta:t})}});
 const tool=(i,state,name,type="tool")=>out({event:"step_update",step_update:{step_index:i,state,step_type:type,tool_name:name}});
 out({event:"step_update",step_update:{step_index:0,state:"DONE",step_type:"user_input"}});
-if(mode==="slow"){step(1,"ACTIVE","说到一半");await sleep(8000)}
+if(mode==="slow"||mode==="early"){step(1,"ACTIVE","说到一半");await sleep(8000)}
 if(mode==="tool"||m.message.content.includes("查一下天气")){step(1,"DONE","我先查查。");tool(2,"ACTIVE","search_web");await sleep(mode==="tool"?8000:80);tool(2,"DONE","search_web")}
 if(mode==="sub"){const s=randomUUID();subs.push(s);save();keep(s);tool(2,"DONE","invoke_subagent","subagent");await sleep(8000)}
 step(3,"ACTIVE","Gemini 觉得");step(3,"ACTIVE","可以把导图做成**时间线**，");step(3,"DONE","看点子怎么长出来。\n");

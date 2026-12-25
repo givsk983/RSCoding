@@ -7,6 +7,8 @@ for(const m of ["tool","sub"]){mode(m);const t=Date.now();s=await a.drive(id,"ro
 mode("tool");const ch=await a.events(await a.post("/api/chat",{model:"claude-sonnet-5-6",text:"你好"}));ok(ch.at(-1).type==="done","不影响别家");
 mode("quota");s=await a.drive(id,"round",{text:"",seats:[G]});ok(s.failures[0]?.code==="gemini_limit"&&await clean(),"出错的也删",left());
 mode("slow");const W=await a.watch(id);await a.post(`/api/boards/${id}/round`,{text:"",seats:[{id:G}]});await W.until(d=>d.run?.stage==="speaking"&&d.run.model===G);await until(()=>left().length);await a.post(`/api/boards/${id}/stop`);await W.until(d=>!d.run);ok(await clean(),"用户点停止，也删",left());W.close();
+// 刚启动、还没报出编号就点停止：等它报出来再停，不然那一份存档没人知道
+const early=()=>readdirSync(a.home).filter(f=>f.startsWith("early-"));mode("early");{const c=a.post("/api/chat",{model:G,text:"你好"}).then(a.events);await until(()=>early().length);const {conversations}=await a.get("/api/state"),t=Date.now();await a.post(`/api/conversations/${conversations[0].id}/stop`);const e=await c;ok(e.at(-1).type==="done"&&e.at(-1).complete===false&&Date.now()-t<3000,"刚启动就停，也停得下来",e.at(-1));await wait(300);ok(await clean(),"刚启动就停，存档也删",left())}
 // 删不掉时留着，下次再删
 mode("busy");await a.events(await a.post("/api/chat",{model:"gemini-helium",text:"你好"}));await until(()=>a.calls().at(-1).tool==="agy-clean");await wait(200);ok(left().length>0&&JSON.parse(r(list,"utf8")).length===1,"占用着删不掉，先记着");mode("ok");await a.events(await a.post("/api/chat",{model:"gemini-helium",text:"你好"}));ok(await clean(),"下次一起删",left());
 // 说到一半退出，下次启动接着删
