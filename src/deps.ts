@@ -1,15 +1,22 @@
 // 副本里装依赖：看项目需要什么，用户点了头才装，由渐识渐行自己来装，不交给 AI。
 // 装在副本的 node_modules 里。那里不算 AI 的改动，也不进历史版本（见 workspace.ts 的 SKIP）。
+// 锁文件记着每个依赖的具体版本。没有、或者和 package.json 对不上时，先补一份再照着装，补的这份算进这次的改动。
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
+import { promisify } from "node:util";
 import { npmCacheDir } from "./paths.ts";
 import { ProviderError } from "./providers/types.ts";
 import { makeTemp, removeTemp, runNpm } from "./sandbox.ts";
 
 const TIME_LIMIT_MS = 10 * 60_000;
-const LOCKS = ["npm-shrinkwrap.json", "package-lock.json"];
+export const LOCKS = ["npm-shrinkwrap.json", "package-lock.json"];
+/** 从哪里下载。副本里的 .npmrc 改不掉它，免得和告诉用户的不一样。检查时换成假的。 */
+const REGISTRY = process.env.JIANSHI_NPM_REGISTRY ?? "https://registry.npmjs.org/";
+/** 新选版本时，只挑发布满这么多天的：被人动过手脚的包，多半几天内就会被发现、撤下来。 */
+const MIN_AGE_DAYS = 7;
 /** 别的包管理工具留下的锁文件。 */
 const OTHER_LOCKS: [string, string][] = [["pnpm-lock.yaml", "pnpm"], ["yarn.lock", "yarn"], ["bun.lock", "bun"], ["bun.lockb", "bun"]];
 /** 看到这些文件，就知道是哪种项目。 */
@@ -23,11 +30,13 @@ const OTHER_KINDS: [string, string][] = [
 export interface Needs {
   /** none 不用装；todo 还没装；changed 装过，但后来要的东西变了；done 装好了；unsupported 还不支持。 */
   deps: "none" | "todo" | "changed" | "done" | "unsupported";
-  /** 不支持的原因：no_lock 没有锁文件，git 有依赖要用 git 下载，unlocked 有依赖没写进锁文件，其余是工具或语言的名字。 */
+  /** 不支持的原因：git 有依赖要用 git 下载，其余是工具或语言的名字。 */
   why?: string;
-  /** 没写进锁文件的依赖。多半是 AI 新加的，它联不了网，更新不了锁文件。 */
-  unlocked?: string[];
-  /** 大约要装几个包。 */
+  /** 装之前要先补锁文件：new 还没有；update 和 package.json 对不上，多半是 AI 改了依赖，它联不了网，更新不了。 */
+  lock: "new" | "update" | null;
+  /** 要补锁文件时，哪些依赖还没在里面。 */
+  fresh: string[];
+  /** 大约要装几个包。要补锁文件时还不知道，是 0。 */
   count: number;
   /** 从哪些网站下载。 */
   hosts: string[];
@@ -37,10 +46,11 @@ export interface Needs {
   script: "dev" | "start" | null;
 }
 
-/** 读副本里的一个 JSON 文件。AI 能在副本里放链接，所以只认普通文件。 */
+/** 读副本里的一个文件。AI 能在副本里放链接，所以只认普通文件。 */
+const read = (path: string) => (lstatSync(path, { throwIfNoEntry: false })?.isFile() ? readFileSync(path) : undefined);
 function readJson(path: string): any {
   try {
-    return lstatSync(path).isFile() ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+    return JSON.parse(String(read(path)));
   } catch {
     return undefined;
   }
@@ -54,6 +64,24 @@ const fits = (list: unknown, mine: string) =>
 /** 记着装的时候要的是哪些东西，之后变了就看得出来。 */
 const markOf = (jobDir: string) => join(jobDir, "deps.json");
 
+/** 要用 git 下载的写法，包括 GitHub 的简写。 */
+const usesGit = (spec: unknown) => /^(git[+:@]|github:|gitlab:|bitbucket:|gist:)|\.git(#|$)|^[\w-][\w.-]*\/[\w.-]+(#|$)/.test(String(spec));
+/** 一份 package.json 直接要的全部东西，不分是哪一类。 */
+const wantedBy = (info: unknown): Record<string, any> =>
+  Object.assign({}, ...["peerDependencies", ...DEPENDENCIES].map((name) => object(object(info)[name])));
+const lockIn = (work: string) => LOCKS.find((name) => readJson(join(work, name)));
+
+/** 锁文件里抄着每份 package.json 要的东西，和现在的比一比，看有没有变。项目里可能不止一份 package.json。 */
+function isStale(work: string, content: any): boolean {
+  const spec = (value: unknown) => String(value ?? "").replace(/^\*$/, ""); // 空着和 * 是一个意思
+  const differs = (a: Record<string, any>, b: Record<string, any>) => Object.keys({ ...a, ...b }).some((name) => spec(a[name]) !== spec(b[name]));
+  return Object.entries(object(content.packages)).some(([path, entry]) => {
+    if (/(^|\/)(node_modules|\.\.)(\/|$)/.test(path)) return false;
+    const info = readJson(join(work, path, "package.json"));
+    return info && differs(wantedBy(info), wantedBy(entry));
+  });
+}
+
 function fingerprint(work: string, lock: string): string {
   const wanted = object(readJson(join(work, "package.json")));
   const fields = [...DEPENDENCIES, "peerDependencies", "overrides", "workspaces"].map((name) => wanted[name] ?? null);
@@ -66,7 +94,7 @@ export function needsOf(jobDir: string): Needs {
   const wanted = readJson(join(work, "package.json"));
   const scripts = object(wanted?.scripts);
   const needs: Needs = {
-    deps: "none", count: 0, hosts: [], skipped: [],
+    deps: "none", lock: null, fresh: [], count: 0, hosts: [], skipped: [],
     script: (["dev", "start"] as const).find((name) => typeof scripts[name] === "string" && scripts[name].trim()) ?? null,
   };
   const unsupported = (why: string): Needs => ({ ...needs, deps: "unsupported", why });
@@ -75,24 +103,29 @@ export function needsOf(jobDir: string): Needs {
     return other ? unsupported(other[1]) : needs;
   }
   if (!wanted.workspaces && !DEPENDENCIES.some((name) => Object.keys(object(wanted[name])).length)) return needs;
-  const lock = LOCKS.find((name) => readJson(join(work, name)));
-  if (!lock) return unsupported(OTHER_LOCKS.find(([name]) => has(name))?.[1] ?? "no_lock");
+  const lock = lockIn(work);
+  const other = !lock && OTHER_LOCKS.find(([name]) => has(name));
+  if (other) return unsupported(other[1]);
+  const direct = Object.assign({}, ...DEPENDENCIES.map((name) => object(wanted[name])));
+  if (Object.values(direct).some(usesGit)) return unsupported("git");
 
-  const content = readJson(join(work, lock));
+  const mark = readJson(markOf(jobDir));
+  const content = object(lock && readJson(join(work, lock)));
+  const locked = (name: string) => (content.packages ? content.packages[`node_modules/${name}`] : object(content.dependencies)[name]);
+  needs.fresh = Object.keys(direct).filter((name) => !locked(name));
+  if (!lock || needs.fresh.length || isStale(work, content)) {
+    return { ...needs, deps: mark ? "changed" : "todo", lock: lock ? "update" : "new", hosts: [new URL(REGISTRY).hostname] };
+  }
   // 锁文件里列着所有系统要的包，只数这台电脑会装的。
   const packages = Object.entries(object(content.packages ?? content.dependencies))
     .filter(([path, { link, os, cpu }]) => path && !link && fits(os, process.platform) && fits(cpu, process.arch));
   const sources = packages.map(([, { resolved }]) => String(resolved ?? ""));
   if (sources.some((source) => source.startsWith("git"))) return unsupported("git");
-  const unlocked = DEPENDENCIES.flatMap((name) => Object.keys(object(wanted[name])))
-    .filter((name) => !(content.packages ? content.packages[`node_modules/${name}`] : object(content.dependencies)[name]));
-  if (unlocked.length) return { ...unsupported("unlocked"), unlocked };
   needs.count = packages.length;
   needs.hosts = [...new Set(sources.filter((source) => /^https?:/.test(source) && URL.canParse(source)).map((source) => new URL(source).hostname))];
   // fsevents 自带编译好的文件，不跑脚本也一样用。
   needs.skipped = packages.filter(([, { hasInstallScript }]) => hasInstallScript)
     .map(([path]) => path.replace(/^.*node_modules\//, "")).filter((name) => name !== "fsevents");
-  const mark = readJson(markOf(jobDir));
   if (!mark) needs.deps = "todo";
   else needs.deps = mark.wanted === fingerprint(work, lock) && has("node_modules") ? "done" : "changed";
   return needs;
@@ -122,6 +155,8 @@ async function clear(jobDir: string): Promise<void> {
 /** npm 说的话换成错误代码，文案在 strings.zh.js 里。 */
 function reasonOf(log: string): string {
   if (/EUSAGE|are in sync/.test(log)) return "deps_mismatch";
+  if (/ERESOLVE/.test(log)) return "deps_conflict";
+  if (/git error|ls-remote/.test(log)) return "deps_git";
   if (/EINTEGRITY/.test(log)) return "deps_damaged";
   if (/\bE40[13]\b|ENEEDAUTH/.test(log)) return "deps_private";
   if (/\bE404\b|ETARGET|ENOVERSIONS/.test(log)) return "deps_gone";
@@ -131,34 +166,92 @@ function reasonOf(log: string): string {
   return "deps_failed";
 }
 
-/** 照锁文件装，一个不多一个不少。中断或没装成时，不留半截的。 */
-export async function installDeps(jobDir: string, signal: AbortSignal): Promise<void> {
-  const work = join(jobDir, "work");
-  const temp = await makeTemp();
+/** 在隔离里运行一次 npm，没成功就报错。temp 只能用一次。 */
+async function npm(args: string[], copy: string, temp: string, signal: AbortSignal): Promise<void> {
   const tooLong = AbortSignal.timeout(TIME_LIMIT_MS);
-  let good = false;
+  const run = runNpm({
+    // 不跑依赖自带的安装脚本，也不许用 git 下载。写在命令里的，项目自己的 .npmrc 改不掉。
+    // 网络出错会再试两次，但不像平时那样隔很久才试，断网时几秒就知道。
+    args: [...args, "--ignore-scripts", "--include=dev", "--git=/usr/bin/false", `--registry=${REGISTRY}`, "--loglevel=error",
+      "--fetch-timeout=60000", "--fetch-retry-mintimeout=1000", "--fetch-retry-maxtimeout=5000"],
+    copy, temp, cache: npmCacheDir, signal: AbortSignal.any([signal, tooLong]),
+  });
+  const code = await run.exited;
+  signal.throwIfAborted();
+  if (tooLong.aborted) throw new ProviderError("deps_too_long");
+  if (code !== 0) throw new ProviderError(reasonOf(run.log()), run.log());
+}
+
+/**
+ * 补一份锁文件，返回它的内容。只查有哪些版本，不下载程序；原来锁着的版本不动。
+ * 在临时文件夹里另摆一份来做，所以装依赖的隔离不用为它放开什么，做到一半停下也不会弄坏副本。
+ */
+async function makeLock(work: string, name: string, signal: AbortSignal): Promise<Buffer> {
+  const temp = await makeTemp();
+  const copy = join(temp, "copy");
   try {
+    await promisify(execFile)("/bin/cp", ["-cR", work, copy]);
+    // 坏掉的锁文件会让 npm 停下，不要它。
+    for (const one of LOCKS) if (one !== name || !readJson(join(copy, one))) await rm(join(copy, one), { force: true });
+    const before = new Date(Date.now() - MIN_AGE_DAYS * 86_400_000).toISOString();
+    await npm(["install", "--package-lock-only", "--package-lock", `--before=${before}`], copy, temp, signal);
+    const content = read(join(copy, name));
+    if (!content) throw new ProviderError("deps_failed");
+    return content;
+  } finally {
+    await removeTemp(temp).catch(console.error);
+  }
+}
+
+/** 换掉副本里的一个文件。先删再写：AI 可能在那里放了链接，直接写会写到副本外面去。 */
+async function put(path: string, content: Buffer | undefined): Promise<void> {
+  await rm(path, { recursive: true, force: true });
+  if (content) await writeFile(path, content, { flag: "wx" });
+}
+
+/**
+ * 照锁文件装，一个不多一个不少；锁文件对不上时先补。返回补过的锁文件的名字，没补就是 undefined。
+ * 中断或没装成时，不留半截的，锁文件也放回原样。
+ */
+export async function installDeps(jobDir: string, signal: AbortSignal): Promise<string | undefined> {
+  const work = join(jobDir, "work");
+  const name = lockIn(work) ?? "package-lock.json";
+  const lock = join(work, name);
+  const old = read(lock);
+  let made = false;
+  let good = false;
+  const update = async () => {
+    const content = await makeLock(work, name, signal);
+    made = true;
+    await put(lock, content);
+  };
+  const install = async () => {
+    const temp = await makeTemp();
+    try {
+      await npm(["ci"], work, temp, signal);
+    } finally {
+      await removeTemp(temp).catch(console.error);
+    }
+  };
+  try {
+    const { lock: missing } = needsOf(jobDir);
     await clear(jobDir);
     await mkdir(npmCacheDir, { recursive: true });
-    const lock = LOCKS.find((name) => readJson(join(work, name)));
-    if (!lock) throw new ProviderError("deps_failed");
-    const wanted = fingerprint(work, lock);
-    const run = runNpm({
-      // 不跑依赖自带的安装脚本，也不许用 git 下载。写在命令里的，项目自己的 .npmrc 改不掉。
-      // 网络出错会再试两次，但不像平时那样隔很久才试，断网时几秒就知道。
-      args: ["ci", "--ignore-scripts", "--include=dev", "--git=/usr/bin/false", "--loglevel=error",
-        "--fetch-timeout=60000", "--fetch-retry-mintimeout=1000", "--fetch-retry-maxtimeout=5000"],
-      copy: work, temp, cache: npmCacheDir, signal: AbortSignal.any([signal, tooLong]),
+    if (missing) await update();
+    await install().catch(async (failure) => {
+      // 有些对不上的地方，只有 npm 自己看得出来。
+      if (made || failure.code !== "deps_mismatch") throw failure;
+      await update();
+      await install();
     });
-    const code = await run.exited;
-    if (signal.aborted) return;
-    if (tooLong.aborted) throw new ProviderError("deps_too_long");
-    if (code !== 0) throw new ProviderError(reasonOf(run.log()), run.log());
-    await writeFile(markOf(jobDir), JSON.stringify({ wanted }));
+    await writeFile(markOf(jobDir), JSON.stringify({ wanted: fingerprint(work, name) }));
     good = true;
+    return made ? name : undefined;
   } finally {
-    if (!good) await clear(jobDir).catch(console.error);
-    await removeTemp(temp).catch(console.error);
+    if (!good) {
+      await clear(jobDir).catch(console.error);
+      if (made) await put(lock, old).catch(console.error);
+    }
   }
 }
 

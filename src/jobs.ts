@@ -19,7 +19,7 @@ import { killLeftovers } from "./sandbox.ts";
 import { beginTryout, endTryout, forgetNeeds, forgetTryout, isInstalled, isInstalling, tryoutState } from "./tryout.ts";
 import { changeProject, inTurn, previewRestore, restore } from "./versions.ts";
 import {
-  applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, moveIn, reveal,
+  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, moveIn, reveal,
   settled, SPARE, undoChanges,
 } from "./workspace.ts";
 
@@ -56,7 +56,8 @@ const workerPrompt = `你替用户动手做事。用户基本没写过代码，�
 - 只能读写当前文件夹。命令不能联网，不能安装依赖，也不能启动网页服务。
 - 副本里没有 .gitignore 忽略的文件和密钥文件，看到缺少它们是正常的。
 - installed 是 true 时，可以用 node_modules 里的东西跑测试和构建，不要改动它们；不是 true 时没有 node_modules，也是正常的。
-- 尽量不加新的依赖：你联不了网，更新不了锁文件。非加不可时写进 package.json，并在总结里说明要在项目文件夹里运行一次 npm install。
+- 能不加依赖就不加。要加时，只用 npm 上常用、你确定存在的包，写进 package.json 就行：你联不了网，装不了；用户点“装好并预览”时，应用会替他装好。package-lock.json 也由应用补，不要自己写、不要改；它坏了就删掉。不要用 pnpm、yarn、bun，也不要写要用 git 下载的依赖。
+- 从零做要用依赖的网页项目时，package.json 里要有 dev 命令，.gitignore 里要有 node_modules。
 - 被限制拦住时，换一种做法，或者在总结里如实说明，不要想办法绕过。
 - 不要写入密码、密钥。需要用户自己提供的，在总结里告诉他放在哪里。
 - 应用环境可能自动附带邮箱、文件夹路径、系统版本等信息，不要写进项目，也不要提起。
@@ -74,7 +75,7 @@ ${reportGuide}
 
 最后一条回复是给用户的总结，用大白话，不贴代码，不超过 300 字：
 1. 做成了什么。
-2. 怎么试，写成逐条步骤，说清楚会看到什么。能直接打开的网页，和 package.json 里有 dev 或 start 的项目，用户采用之前就能点“预览”看到。
+2. 怎么试，写成逐条步骤，说清楚会看到什么。能直接打开的网页，和 package.json 里有 dev 或 start 的项目，用户采用之前就能点“预览”看到；要用依赖的，点了会先问他要不要装。
 3. 没做完的、没检查过的，如实写出来；没有就不写。已经用【问题】报告过的，不用再写一遍。`;
 
 const live = new Map<string, { abort: AbortController; steps: Step[] }>();
@@ -289,6 +290,15 @@ async function undo(job: Job): Promise<void> {
   });
 }
 
+/** 装依赖时补了锁文件：算进这次的改动，采用时一起放进项目。没做完就停下的不用管，接着做完时会一起算。 */
+async function addLock(id: string, path: string): Promise<Job | undefined> {
+  const job = getJob(id);
+  if (job?.status !== "ready") return job;
+  job.changes = await addChange(jobDir(id), job.changes, path);
+  if (getJob(id)) saveJob(job);
+  return job;
+}
+
 /** 用户对任务的每一种操作。状态对不上时报错，例如连点了两次“采用”。agreed 是用户同意了先装依赖再预览。 */
 export async function actOnJob(job: Job, action: string, request: string, agreed = false): Promise<void> {
   const allowed: Record<string, Job["status"][]> = {
@@ -302,12 +312,18 @@ export async function actOnJob(job: Job, action: string, request: string, agreed
   if (action === "stop") return live.get(job.id)?.abort.abort();
   if (action === "continue" || action === "merge") return continueJob(job, request, undefined, action === "merge");
   if (action === "install" || action === "preview") {
-    return beginTryout(job, { install: action === "install" || agreed, preview: action === "preview" }, () => changed(job.board_id));
+    return beginTryout(job, { install: action === "install" || agreed, preview: action === "preview" }, {
+      changed: () => changed(job.board_id), locked: (path) => addLock(job.id, path),
+    });
   }
   acting.add(job.id);
   try {
     if (action === "close") await endTryout(job.id);
-    else if (action === "apply") await apply(job);
+    else if (action === "apply") {
+      // 装到一半的先停下。它可能刚补好锁文件、改了任务，所以重新取一次。
+      if (isInstalling(job.id)) await endTryout(job.id);
+      await apply(getJob(job.id)!);
+    }
     else if (action === "undo") await undo(job);
     else if (action === "reveal") await reveal(work(job.id));
     else {

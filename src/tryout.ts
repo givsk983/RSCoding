@@ -51,8 +51,15 @@ export const isInstalled = (id: string) => needsOf(dirOf(id)).deps === "done";
 /** 副本里的东西变了，下次重新看。 */
 export const forgetNeeds = (id: string) => { known.delete(id); };
 
-/** 装依赖、开预览，或者装好了接着开。先答应下来，在后面慢慢做，变化用 changed 告诉页面。 */
-export function beginTryout(job: Job, { install, preview }: { install: boolean; preview: boolean }, changed: () => void): void {
+interface Notify {
+  /** 有变化，告诉页面。 */
+  changed: () => void;
+  /** 装的时候补了锁文件，要算进这次的改动。返回最新的任务。 */
+  locked: (path: string) => Promise<Job | undefined>;
+}
+
+/** 装依赖、开预览，或者装好了接着开。先答应下来，在后面慢慢做。 */
+export function beginTryout(job: Job, { install, preview }: { install: boolean; preview: boolean }, { changed, locked }: Notify): void {
   if (tryouts.get(job.id)?.doing) throw new ProviderError("tryout_busy");
   forgetNeeds(job.id);
   const { needs, way } = look(job);
@@ -74,7 +81,8 @@ export function beginTryout(job: Job, { install, preview }: { install: boolean; 
     try {
       if (install && missing) {
         step("installing");
-        await installDeps(dirOf(job.id), signal);
+        const lock = await installDeps(dirOf(job.id), signal);
+        if (lock) job = await locked(lock) ?? job;
         forgetNeeds(job.id);
       }
       if (preview && !signal.aborted) {
@@ -86,7 +94,7 @@ export function beginTryout(job: Job, { install, preview }: { install: boolean; 
       }
     } catch (failure) {
       forgetNeeds(job.id);
-      if (!(failure instanceof ProviderError)) console.error(failure);
+      if (!(failure instanceof ProviderError) && !signal.aborted) console.error(failure);
       const { code, message } = failure instanceof ProviderError ? failure : { code: "unknown", message: "" };
       if (!signal.aborted) tryout.error = { code, detail: message.trim().slice(-1500) };
     }

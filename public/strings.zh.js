@@ -259,6 +259,12 @@ export default {
       installAndPreview: "装好并预览",
       installTitle: "先装好它要用的东西",
       what: (count, hosts) => `这个项目要用 ${count} 个现成的小程序（叫“依赖”）。会从${!hosts.length || hosts.join() === "registry.npmjs.org" ? " npm 官网" : ` ${hosts.join("、")} `}下载，只装在这份副本里，你的项目文件夹不动。`,
+      whatFresh: (names, lock) => {
+        const some = names.slice(0, 5).join("、") + (names.length > 5 ? ` 等 ${names.length} 个` : "");
+        const what = names.length ? `这个项目${lock === "new" ? "要用" : "新加了"} ${some}。这是现成的小程序，叫“依赖”，` : "这个项目要用的依赖（现成的小程序）变了，";
+        return `${what}会从 npm 官网下载，只装在这份副本里，你的项目文件夹不动。`;
+      },
+      lockNote: (lock) => `会${lock === "new" ? "生成" : "更新"} package-lock.json，它记着每个依赖的具体版本，采用时一起放进项目。只挑发布满 7 天的版本，更稳妥。`,
       safe: "装的时候和预览的时候，它们都只能碰这份副本，读不到你电脑上的其他文件，也拿不到你的登录和密钥。",
       skipped: (names) => `有 ${names.length} 个依赖自带安装脚本，为了安全不会运行：${names.slice(0, 5).join("、")}${names.length > 5 ? "等" : ""}。多数不影响使用。`,
       installing: "正在装依赖，一般一两分钟…",
@@ -271,12 +277,11 @@ export default {
       fix: "让 AI 看看原因",
       fixText: (reason, detail) => `${reason}\n程序的原话：\n${detail}`,
       done: "依赖装好了，接着做的时候，AI 能跑测试。",
+      doneLock: "改动里的 package-lock.json 是渐识渐行生成的，记着每个依赖的具体版本。",
       changed: "要用的依赖变了，预览前要重新装一次。",
       why: {
-        no_lock: "它要用依赖，但没有锁文件（package-lock.json），不知道该装哪个版本，所以还不能装，也不能预览。",
         git: "有的依赖要用 git 下载，还不支持，所以不能装，也不能预览。",
       },
-      unlocked: (names) => `有依赖（${names.join("、")}）没写进锁文件，所以还不能装，也不能预览。多半是 AI 新加的，它联不了网，更新不了锁文件。可以让它换个不加依赖的做法；或者先采用，再在项目文件夹里运行一次 npm install。`,
       otherTool: (name) => `它用 ${name} 管理依赖，现在只支持 npm，所以还不能装，也不能预览。`,
       otherKind: (name) => `这看起来是 ${name} 项目。现在只支持网页和 Node 项目，还不能装依赖和预览。`,
     },
@@ -368,10 +373,12 @@ export default {
     deps_busy: "还在装依赖。等它装完，或者先停掉。",
     deps_needed: "要先装好依赖才能预览。",
     deps_unsupported: "这个项目的依赖，现在还不能自动装。",
-    deps_mismatch: "依赖没装成：package.json 里写的版本和锁文件对不上。多半是 AI 改了版本，但它联不了网，更新不了锁文件。",
+    deps_mismatch: "依赖没装成：package.json 里写的版本和锁文件对不上。",
+    deps_conflict: "依赖没装成：有几个依赖互相要求的版本对不上。可以让 AI 换个版本。",
+    deps_git: "依赖没装成：有的要用 git 下载，还不支持。可以让 AI 换一个。",
     deps_damaged: "依赖没装成：下载到的东西和锁文件里记的不一样，为了安全没有装。",
     deps_private: "依赖没装成：有的要登录才能下载，渐识渐行不会用你的登录。",
-    deps_gone: "依赖没装成：有的在网上找不到，可能名字或版本写错了。",
+    deps_gone: "依赖没装成：有的在网上找不到。可能名字或版本写错了，也可能要的版本发布还不到 7 天。",
     deps_network: "依赖没装成：连不上下载它们的网站。请检查网络后再试。",
     deps_disk_full: "依赖没装成：硬盘满了。",
     deps_blocked: "依赖没装成：它想用副本外面的文件，被拦住了。",

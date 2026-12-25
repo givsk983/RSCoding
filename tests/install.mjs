@@ -65,7 +65,7 @@ writeFileSync(join(folder, "a.txt"), "一\n二\n三\n");
 // AI 改了要用的东西：看得出来，照实说
 await two.act("continue", { text: '脚本:const p=JSON.parse(r("package.json","utf8"));p.dependencies.more="^1.0.0";w("package.json",JSON.stringify(p))' });
 await two.until(({ status, turns }) => turns.length > 2 && status === "ready");
-ok(two.job().tryout.unlocked?.join() === "more" && (await two.act("install")).error === "deps_unsupported", "AI 新加的依赖没进锁文件，装之前就看得出", two.job().tryout);
+ok(two.job().tryout.deps === "changed" && two.job().tryout.lock === "update" && two.job().tryout.fresh.join() === "more", "AI 新加的依赖没进锁文件，装之前就看得出", two.job().tryout);
 await two.act("continue", { text: '脚本:const p=JSON.parse(r("package.json","utf8"));delete p.dependencies.more;p.devDependencies={};p.overrides={x:"1"};w("package.json",JSON.stringify(p))' });
 await two.until(({ status, turns }) => turns.length > 3 && status === "ready");
 ok(two.job().tryout.deps === "changed" && (await two.act("preview")).error === "deps_needed", "要的东西变了，知道要重装", two.job().tryout);
@@ -93,12 +93,12 @@ ok(here.error?.code === "deps_blocked", "不能借安装去连电脑上的其他
 // 还不支持的，如实说
 const why = async (code) => { const { deps, why } = await attempt(code, false); return `${deps} ${why}`; };
 const results = await Promise.all([
-  why('rm("package-lock.json")'), why('rm("package-lock.json");w("pnpm-lock.yaml","x")'),
+  why('const p=JSON.parse(r("package.json","utf8"));p.dependencies.x="a/b";w("package.json",JSON.stringify(p))'), why('rm("package-lock.json");w("pnpm-lock.yaml","x")'),
   why(edit("package-lock.json", 'o.packages["node_modules/greet"].resolved="git+ssh://git@github.com/a/b.git#1"')),
 ]);
-ok(results.join() === "unsupported no_lock,unsupported pnpm,unsupported git", "没有锁文件、用别的工具、要用 git 的", results);
+ok(results.join() === "unsupported git,unsupported pnpm,unsupported git", "用别的工具、要用 git 的", results);
 ok(await why('rm("package.json");w("requirements.txt","x")') === "unsupported Python", "别的语言");
-ok((await attempt('rm("package-lock.json")')).error === "deps_unsupported", "不支持的不会硬装");
+ok((await attempt('rm("package-lock.json");w("yarn.lock","x")')).error === "deps_unsupported", "不支持的不会硬装");
 ok(await why(edit("package.json", "delete o.dependencies")) === "none undefined", "不用依赖的就不用装");
 
 // 网站和安装脚本都数得出来

@@ -5,14 +5,16 @@ import t from "/strings.zh.js";
 
 const s = t.jobs.tryout;
 /** 换个做法就可能好的，可以交给 AI 看看原因。 */
-const FIXABLE = ["preview_missing", "preview_blocked", "preview_offline", "preview_code", "preview_failed", "preview_silent", "preview_died", "deps_mismatch"];
+const FIXABLE = ["preview_missing", "preview_blocked", "preview_offline", "preview_code", "preview_failed", "preview_silent", "preview_died",
+  "deps_mismatch", "deps_conflict", "deps_git", "deps_gone"];
 
 const openReasons = new Set(); // 用户点开过的原话，重画时还开着
 
 /** 下载安装别人写的程序之前，说清楚装什么、从哪来、装在哪，用户点了头才装。 */
-function askInstall({ count, hosts, skipped }, path, label, context) {
+function askInstall({ count, hosts, skipped, lock, fresh }, path, label, context) {
   openForm(s.installTitle, [
-    el("p", "", s.what(count, hosts)),
+    el("p", "", lock ? s.whatFresh(fresh, lock) : s.what(count, hosts)),
+    ...(lock ? [el("p", "muted", s.lockNote(lock))] : []),
     el("p", "muted", s.safe),
     ...(skipped.length ? [el("p", "muted", s.skipped(skipped))] : []),
   ], () => context.act(path, { install: true }), label);
@@ -24,7 +26,7 @@ export function renderTryout(job, context, { act, fix }) {
   const buttons = [];
   const state = job.tryout;
   if (!state) return { notes, buttons };
-  const { deps, why, unlocked, way, script, doing, url, error, skipped } = state;
+  const { deps, why, way, script, doing, url, error, skipped } = state;
 
   if (doing) {
     const line = el("p", `tryout is-${doing}`);
@@ -59,9 +61,12 @@ export function renderTryout(job, context, { act, fix }) {
 
   const missing = deps === "todo" || deps === "changed";
   if (deps === "unsupported" && way !== "static" && job.status === "ready") {
-    notes.push(el("p", "muted", unlocked ? s.unlocked(unlocked) : s.why[why] ?? (script ? s.otherTool(why) : s.otherKind(why))));
+    notes.push(el("p", "muted", s.why[why] ?? (script ? s.otherTool(why) : s.otherKind(why))));
   } else if (deps === "changed") notes.push(el("p", "muted", s.changed));
-  else if (deps === "done" && !error) notes.push(el("p", "muted small", s.done + (skipped.length ? s.skipped(skipped) : "")));
+  else if (deps === "done" && !error) {
+    const locked = job.changes.some(({ path }) => path === "package-lock.json");
+    notes.push(el("p", "muted small", s.done + (locked ? s.doneLock : "") + (skipped.length ? s.skipped(skipped) : "")));
+  }
 
   const path = (action) => `jobs/${job.id}/${action}`;
   if (way === "static" || (way === "script" && !missing && deps !== "unsupported")) buttons.push(act("preview", s.preview));

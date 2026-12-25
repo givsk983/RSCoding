@@ -15,7 +15,7 @@ import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, rmdir, writeFil
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
-import { moveDeps } from "./deps.ts";
+import { LOCKS, moveDeps } from "./deps.ts";
 import { dataDir } from "./paths.ts";
 import { ProviderError } from "./providers/types.ts";
 import { askFolder, inApp } from "./shell.ts";
@@ -191,6 +191,17 @@ export async function collectChanges(jobDir: string): Promise<Change[]> {
     changes.push({ path, kind: !old ? "added" : now ? "modified" : "deleted" });
   }
   return changes;
+}
+
+/** 渐识渐行自己在副本里换了一个文件（补好的锁文件），也算进这次的改动。返回新的改动列表。 */
+export async function addChange(jobDir: string, changes: Change[], path: string): Promise<Change[]> {
+  const [base, work, result] = ["base", "work", "result"].map((name) => join(jobDir, name));
+  const rest = changes.filter((change) => change.path !== path);
+  await rm(join(result, path), { force: true });
+  if (await same(base, work, path)) return rest;
+  await copy(join(work, path), join(result, path));
+  const kind = await fileAt(base, path) ? "modified" : "added";
+  return [...rest, { path, kind } satisfies Change].sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
 /** 一个文件改动前后的对比，只留有变化的部分。二进制文件返回空文字。 */
@@ -405,7 +416,11 @@ export async function freshen(folder: string, jobDir: string, changes: Change[])
   const [root, base, work, result] = [
     await realpath(folder), await realpath(join(next, "base")), await realpath(join(next, "work")), join(jobDir, "result"),
   ];
-  const { clashes } = await merge(base, join(jobDir, "base"), result, changes.map(({ path }) => path), out);
+  const { clashes: all } = await merge(base, join(jobDir, "base"), result, changes.map(({ path }) => path), out);
+  // 锁文件是照 package.json 算出来的，不用逐行去合：用项目现在的那份，缺的下次装依赖时再补。
+  const isLock = ({ path, how }: Clash) => how === "text" && LOCKS.includes(path);
+  for (const { path } of all.filter(isLock)) for (const side of ["before", "after"]) await rm(join(out, side, path), { force: true });
+  const clashes = all.filter((clash) => !isLock(clash));
   await replace(work, join(out, "before"), join(out, "after"), mergedPaths(out));
   await rm(out, { recursive: true, force: true });
 
