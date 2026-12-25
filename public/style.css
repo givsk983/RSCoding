@@ -418,6 +418,15 @@ label.seat { cursor: pointer; }
 .steps { list-style: none; margin: 10px 0 0; padding: 0; font-size: 14px; color: var(--muted); }
 .steps li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps li:last-child { color: var(--text); }
+.tryout { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.tryout.is-on::before, .tryout.is-installing::before, .tryout.is-starting::before { content: ""; flex-shrink: 0; align-self: center; width: 7px; height: 7px; border-radius: 50%; background: var(--ready); }
+.tryout:is(.is-installing, .is-starting)::before { background: none; border: 1.5px solid var(--muted); animation: breathe 2.4s ease-in-out infinite; }
+.tryout a { color: var(--text); overflow-wrap: anywhere; text-underline-offset: 4px; }
+.tryout .link { margin-left: 8px; }
+.tryout > .link:first-child { margin-left: 0; color: var(--accent); }
+.reason { border: 0; margin-top: 4px; }
+.reason summary { justify-content: flex-start; gap: 8px; padding: 4px 0; font-size: 14px; color: var(--muted); }
+.reason pre { margin: 4px 0 0; padding: 12px 14px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font: 12.5px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .files { margin-top: 14px; }
 .files summary { font-size: 14px; padding: 8px 0; }
 .files .is-added { color: var(--ready); }

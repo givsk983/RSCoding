@@ -23,6 +23,7 @@ import { cleanCopies } from "./providers/agy-copies.ts";
 import { availability, chat } from "./providers/index.ts";
 import { type ChatMessage, ProviderError } from "./providers/types.ts";
 import { inApp, onQuit, tellShell } from "./shell.ts";
+import { endTryouts } from "./tryout.ts";
 import { finishChanges } from "./versions.ts";
 import { checkFolder, ConflictError, pickFolder, reveal } from "./workspace.ts";
 
@@ -221,7 +222,7 @@ async function handleJobs(res: ServerResponse, boardId: string, jobId: string | 
   const job = getJob(jobId);
   if (job?.board_id !== boardId) throw new HttpError(404, "job_changed");
   if (action === "diff") return sendJson(res, 200, { diff: await jobDiff(job, String(body.path)) });
-  await actOnJob(job, action ?? "", request);
+  await actOnJob(job, action ?? "", request, body.install === true);
   sendJson(res, 200, {});
 }
 
@@ -514,12 +515,12 @@ server.listen(PORT, HOST, () => {
   void cleanCopies();
 });
 
-// 退出时先等正在改的项目改完，把写到一半的回答存下来，再停掉还在运行的 Claude Code。
+// 退出时先等正在改的项目改完、停掉预览和安装，把写到一半的回答存下来，再停掉还在运行的 Claude Code。
 let quitting = false;
 async function quit(): Promise<void> {
   if (quitting) return;
   quitting = true;
-  await finishChanges();
+  await Promise.all([finishChanges(), endTryouts()]);
   for (const [conversationId, run] of running) {
     if (run.text) addMessage(conversationId, "assistant", run.text, run.model, false);
     run.abort.abort();

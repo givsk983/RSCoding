@@ -4,6 +4,7 @@ import { button, el, shortTime } from "/dom.js";
 import { renderMarkdown } from "/markdown.js";
 import { effortFor, modelPicker } from "/models.js";
 import t from "/strings.zh.js";
+import { renderTryout } from "/tryout.js";
 
 const s = t.jobs;
 const WORKER_KEY = "jianshi.worker";
@@ -136,7 +137,7 @@ function card(job, context) {
   head.append(el("strong", "", job.title), el("span", "muted", `${context.modelName(job.model)} · ${s.statuses[job.status]}`));
   node.append(head);
 
-  const error = el("p", "error", errors.get(job.id) ?? "");
+  const error = el("p", "error act-error", errors.get(job.id) ?? "");
   const act = (action, label, className) => button(label, async (event) => {
     const { target } = event;
     target.disabled = true;
@@ -149,18 +150,19 @@ function card(job, context) {
       if (action === "apply" && failure.files) return;
       // 后台的变化会让卡片重画，所以把报错也记下来，显示在现在的那张上。
       errors.set(job.id, errorText(failure) + (failure.files ? s.conflictHints[action] : ""));
-      const shown = document.querySelector(`[data-job="${job.id}"] > .error:last-of-type`) ?? error;
+      const shown = document.querySelector(`[data-job="${job.id}"] > .error.act-error`) ?? error;
       shown.textContent = errors.get(job.id);
     }
     target.disabled = false;
   }, className);
-  const again = (label, title) => button(label, () => {
-    const request = textInput("", 10000, 5, s.againPlaceholder);
+  const openAgain = (title, text = "") => {
+    const request = textInput(text, 10000, 5, s.againPlaceholder);
     openForm(title, [field(s.again, request)], async () => {
       await context.act(`jobs/${job.id}/continue`, { text: request.value });
       forget(job.id);
     }, s.go);
-  });
+  };
+  const again = (label, title) => button(label, () => openAgain(title));
   const row = el("div", "row job-actions");
 
   if (job.status === "running") {
@@ -176,15 +178,17 @@ function card(job, context) {
       body.innerHTML = renderMarkdown(summaryOf(job));
       node.append(body);
     }
+    const tryout = renderTryout(job, context, { act, fix: (text) => openAgain(s.reviseTitle, text) });
     if (job.status === "ready") {
-      node.append(job.changes.length ? files(job, context) : el("p", "muted", s.noChanges));
+      node.append(job.changes.length ? files(job, context) : el("p", "muted", s.noChanges), ...tryout.notes);
       if (job.overlap.length) {
         node.append(el("p", "error", s.clash(job.overlap.join("、"))), el("p", "muted", s.clashHint));
         row.append(act("merge", s.merge, "primary"), act("apply", s.applyAgain));
       } else if (job.changes.length) row.append(act("apply", s.apply, "primary"));
-      row.append(again(s.revise, s.reviseTitle), act("reveal", s.reveal));
+      row.append(...tryout.buttons, again(s.revise, s.reviseTitle), act("reveal", s.reveal));
     } else if (job.status === "stopped") {
-      row.append(again(s.resume, s.resumeTitle));
+      node.append(...tryout.notes);
+      row.append(again(s.resume, s.resumeTitle), ...tryout.buttons);
     } else {
       node.append(el("p", "muted", job.self ? s.appliedSelf : s.applied));
       if (job.overlap.length) node.append(el("p", "muted", s.merged(job.overlap.join("、"))));

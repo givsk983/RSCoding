@@ -5,6 +5,8 @@
 //   result AI 每次做完时改动过的文件，用户看到的和采用的都是这一份
 //   done   采用时真正改到项目里的文件：before 是改之前，after 是改之后，撤销时用
 //   next   撞车后重新准备的副本，准备好了就换掉上面几个
+//   show   预览时运行的那一份，关掉预览就删（见 preview.ts）
+//   deps.json 装依赖时记下的（见 deps.ts），依赖本身在 work/node_modules
 //   git    只用来列文件的空 git 仓库，不会动用户自己的 git
 //   package.json  空的。Node 会往上层文件夹找它，找到这里就停，不会因为更上层不许读而报错
 import { execFile } from "node:child_process";
@@ -13,6 +15,7 @@ import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, rmdir, writeFil
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
+import { moveDeps } from "./deps.ts";
 import { dataDir } from "./paths.ts";
 import { ProviderError } from "./providers/types.ts";
 import { askFolder, inApp } from "./shell.ts";
@@ -202,6 +205,24 @@ export async function diffOf(jobDir: string, { path, kind }: Change): Promise<st
   });
   const start = stdout.indexOf("\n@@");
   return start < 0 ? "" : stdout.slice(start + 1, start + 1 + MAX_DIFF);
+}
+
+// ---------- 预览 ----------
+
+/** 采用之后会是什么样子：每个文件的相对位置，和它现在放在哪里。用户自己在副本里乱动的不算。 */
+export function finished(jobDir: string, changes: Change[]): Map<string, string> {
+  const files = new Map(filesIn(join(jobDir, "base")).map((path) => [path, join(jobDir, "base", path)]));
+  for (const { path, kind } of changes) {
+    if (kind === "deleted") files.delete(path);
+    else files.set(path, join(jobDir, "result", path));
+  }
+  return files;
+}
+
+/** 照采用之后的样子摆出一份，放进 dir。 */
+export async function layOut(jobDir: string, changes: Change[], dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  for (const [path, from] of finished(jobDir, changes)) await copy(from, join(dir, path));
 }
 
 // ---------- 采用、撤销 ----------
@@ -412,6 +433,7 @@ export async function moveIn(jobDir: string): Promise<void> {
   await rm(old, { recursive: true, force: true });
   await rename(jobDir, old);
   await rename(join(old, "next"), jobDir);
+  await moveDeps(old, jobDir);
   await rm(old, { recursive: true, force: true });
 }
 
@@ -427,5 +449,5 @@ export async function settled(jobDir: string, clashes: Clash[]): Promise<boolean
   return clean;
 }
 
-/** 在访达里打开副本。 */
+/** 在访达里打开文件夹，或者用平时的浏览器打开网页。 */
 export const reveal = (path: string) => run("open", [path]);

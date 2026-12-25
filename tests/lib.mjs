@@ -1,5 +1,6 @@
 // 每组检查都用它：在一个临时文件夹里启动真的后台，AI 全换成假的，不花额度，也碰不到用户的数据。
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -151,5 +152,72 @@ export const checker = (name) => {
     },
   };
 };
+
+/** 做一个本地的小包放进项目的 vendor 文件夹，返回它在锁文件里的那一条。安装检查不用联网。 */
+export function pack(folder, name, files, more = {}) {
+  const temp = join(folder, "..", `pack-${name}`);
+  mkdirSync(join(temp, "package"), { recursive: true });
+  mkdirSync(join(folder, "vendor"), { recursive: true });
+  const info = { name, version: "1.0.0", ...more };
+  for (const [path, text] of Object.entries({ "package.json": JSON.stringify(info), ...files })) writeFileSync(join(temp, "package", path), text);
+  const file = join(folder, "vendor", `${name}.tgz`);
+  execFileSync("/usr/bin/tar", ["-czf", file, "-C", temp, "package"]);
+  rmSync(temp, { recursive: true });
+  const integrity = `sha512-${createHash("sha512").update(readFileSync(file)).digest("base64")}`;
+  return { ...info, entry: { version: "1.0.0", resolved: `file:vendor/${name}.tgz`, integrity, ...(more.bin && { bin: more.bin }), ...(more.scripts && { hasInstallScript: true }) } };
+}
+
+/** 照这些小包写好 package.json 和锁文件。 */
+export function nodeProject(folder, scripts, packs = []) {
+  mkdirSync(folder, { recursive: true });
+  const top = { name: "demo", version: "1.0.0", ...(packs.length && { dependencies: Object.fromEntries(packs.map(({ name }) => [name, `file:vendor/${name}.tgz`])) }) };
+  writeFileSync(join(folder, "package.json"), JSON.stringify({ ...top, scripts }));
+  const packages = Object.fromEntries([["", top], ...packs.map(({ name, entry }) => [`node_modules/${name}`, entry])]);
+  writeFileSync(join(folder, "package-lock.json"), JSON.stringify({ name: "demo", version: "1.0.0", lockfileVersion: 3, requires: true, packages }));
+}
+
+/** 开一个项目，选好文件夹。work 用来派活。 */
+export async function openProject(app, folder) {
+  writeFileSync(join(app.home, "pick"), folder);
+  const { id } = await app.json("/api/boards", { topic: "T" });
+  const B = `/api/boards/${id}`;
+  await app.json(`${B}/folder`);
+  const go = async (path, body) => { const response = await app.post(B + path, body); return response.ok ? null : response.json(); };
+  let count = 0;
+  /** 派一件事，等它做完。code 是假 AI 要运行的代码。 */
+  const work = async (code) => {
+    const { ideas } = await app.json(`${B}/ideas`, { text: `事${++count}` });
+    const idea = ideas.at(-1).id;
+    const failed = await go("/jobs", { idea, model: "claude-sonnet-5-6", text: `脚本:${code}` });
+    if (failed) throw new Error(JSON.stringify(failed));
+    const mine = ({ jobs }) => jobs.find((job) => job.idea_id === idea);
+    const watching = await app.watch(id); // 每件事自己看着，同时等几件也不会抢
+    await watching.until((data) => ["ready", "stopped"].includes(mine(data)?.status));
+    const job = () => mine(watching.data);
+    const until = (ready) => watching.until((data) => ready(mine(data)));
+    return {
+      id: job().id, dir: join(app.dir, "jobs", job().id), job, until,
+      act: (action, body) => go(`/jobs/${job().id}/${action}`, body),
+      /** 开预览，返回网址；起不来就返回原因。 */
+      preview: async (install = false) => {
+        const refused = await go(`/jobs/${job().id}/preview`, { install });
+        if (refused) return refused;
+        await until((one) => one.tryout.doing === "on" || (!one.tryout.doing && one.tryout.error));
+        const { url, error } = job().tryout;
+        return url ?? error;
+      },
+    };
+  };
+  return { id, B, work };
+}
+
+/** 渐识渐行为装依赖和预览启动的程序，现在还有哪些。folder 是这一组检查的数据文件夹。 */
+export function leftovers(folder) {
+  const read = (file, args) => spawnSync(file, args, { encoding: "utf8", maxBuffer: 50_000_000 }).stdout;
+  const tag = createHash("sha256").update(folder).digest("hex").slice(0, 12);
+  const marked = read("/bin/ps", ["-Aww", "-E", "-o", "pid=,command="]).split("\n").filter((line) => line.includes(`JIANSHI_RUN=${tag}`));
+  const here = read("/usr/sbin/lsof", ["-w", "-a", "-u", String(process.getuid()), "-d", "cwd", "-Fpn"]).split(/^p/m).filter((part) => part.includes(`\nn${folder}/jobs/`));
+  return new Set([...marked, ...here].map((line) => Number.parseInt(line, 10))).size;
+}
 
 export const ALL = ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6.2-sol", "gemini-4-hydrogen"];

@@ -20,6 +20,8 @@ export const jobsDir = join(dataDir, "jobs");
 export const projectsDir = join(dataDir, "projects");
 /** 聊天数据的自动备份。 */
 export const backupsDir = join(dataDir, "backups");
+/** 给副本装依赖时，npm 下载过的包。 */
+export const npmCacheDir = join(dataDir, "npm-cache");
 /** 讨论前给 AI 看的临时副本，看完就删。 */
 export const looksDir = join(dataDir, "looks");
 
