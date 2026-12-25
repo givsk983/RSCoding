@@ -18,6 +18,8 @@ export const emptyDir = join(dataDir, "empty");
 export const jobsDir = join(dataDir, "jobs");
 /** 每个项目的历史版本，放在渐识自己的 git 仓库里。 */
 export const projectsDir = join(dataDir, "projects");
+/** 聊天数据的自动备份。 */
+export const backupsDir = join(dataDir, "backups");
 /** 讨论前给 AI 看的临时副本，看完就删。 */
 export const looksDir = join(dataDir, "looks");
 

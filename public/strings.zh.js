@@ -69,7 +69,7 @@ export default {
     signInAgain: "重新登录",
     data: "数据",
     where: "存在哪里",
-    whereNote: "聊天、项目和“关于我”的线索都存在这台电脑上。发给 AI 的内容，会传给对应的公司。",
+    whereNote: "聊天、项目和“关于我”的线索都存在这台电脑上。发给 AI 的内容，会传给对应的公司。每天自动备份一次，留最近 7 份，在 backups 文件夹里。你删掉的东西，备份里也会一起删掉。",
     openFolder: "打开文件夹",
   },
   clues: {

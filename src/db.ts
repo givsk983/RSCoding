@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { backUpDaily, backupBeforeUpgrade, dropOldBackups } from "./backup.ts";
 import { dataDir } from "./paths.ts";
 import type { Change, Clash } from "./workspace.ts";
 
-const db = new DatabaseSync(join(dataDir, "jianshi.db"));
+/** 数据库现在是第几版。下面每加一段升级，这里就加一，并在 tests/old/ 里补一份升级前的数据。 */
+const LATEST = 7;
+
+const file = join(dataDir, "jianshi.db");
+const isNew = !existsSync(file);
+const db = new DatabaseSync(file);
 
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -29,6 +36,7 @@ db.exec(`
 
 // user_version 记录数据库升级到了哪一版，旧数据库会从当时的版本依次升级。
 const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+if (!isNew && version < LATEST) await backupBeforeUpgrade(db, version);
 
 if (version < 1) { // 线索
   db.exec(`
@@ -273,8 +281,17 @@ export function deleteConversation(id: string): void {
         COALESCE((SELECT MAX(created_at) FROM evidence WHERE trait_id = traits.id), last_seen_at);
     `);
   });
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); // 让删掉的内容也从日志文件里消失
+  forget();
 }
+
+/** 用户删掉东西之后调用：让删掉的内容也从日志文件和备份里消失。 */
+function forget(): void {
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  dropOldBackups(db);
+}
+
+/** 拿到锁之后调用：每天自动备份一次。 */
+export const startBackups = () => backUpDaily(db);
 
 /** 要么全部成功，要么全部不变。 */
 export function transaction(work: () => void): void {
@@ -418,6 +435,7 @@ export function saveClues(messages: Message[], clues: FoundClue[]): void {
 
 export function deleteTrait(id: string): void {
   clueStatements.deleteTrait.run(id);
+  forget();
 }
 
 // ---------- 头脑风暴 ----------
@@ -515,7 +533,7 @@ export function updateBoard(id: string, topic: string, background: string): void
 /** 删除一场头脑风暴，连同发言和点子。 */
 export function deleteBoard(id: string): void {
   boardStatements.delete.run(id);
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  forget();
 }
 
 export function setBoardFolder(id: string, folder: string): void {
@@ -554,6 +572,7 @@ export function updateIdea(boardId: string, { id, text, note, status }: Pick<Ide
 /** 删除一条点子，下级点子也一起删。 */
 export function deleteIdea(boardId: string, id: string): void {
   boardStatements.deleteIdea.run(id, boardId);
+  forget();
 }
 
 export function setIdeaStatus(id: string, status: IdeaStatus): void {

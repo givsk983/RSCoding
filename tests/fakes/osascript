@@ -1,0 +1,4 @@
+#!/bin/sh
+echo "$@" >> "$HOME/osascript.log"
+[ -f "$HOME/pick" ] || { echo "execution error: User canceled. (-128)" >&2; exit 1; }
+cat "$HOME/pick"

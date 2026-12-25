@@ -1,5 +1,5 @@
 // Mac app 的外壳：开窗口、放菜单、启动后台（src/server.ts）。界面和功能都在 public/ 和 src/ 里。
-import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, Menu, nativeTheme, session, shell, utilityProcess } from "electron";
@@ -16,12 +16,23 @@ app.setPath("userData", join(home, "window"));
 app.setName("渐识");
 app.setAboutPanelOptions({ applicationName: "渐识", applicationVersion: app.getVersion(), version: "", copyright: "自己用的多模型聊天 app，记录存在这台电脑上。" });
 
+const MAX_LOG_BYTES = 1_000_000;
+
 let win;
 let server;
 let serverRunning = false;
 let quitting = false;
 
 // ---------- 后台 ----------
+
+/** 运行记录，出问题时看。接着上次的往下写；太长时换一个新的，旧的留在 log-old.txt 里。 */
+function openLog() {
+  const file = join(home, "log.txt");
+  if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) renameSync(file, join(home, "log-old.txt"));
+  const log = createWriteStream(file, { flags: "a", mode: 0o600 });
+  log.write(`\n—— ${new Date().toLocaleString("zh-CN")} 打开渐识 ——\n`);
+  return log;
+}
 
 function startServer() {
   // 从访达打开时，系统给的 PATH 很短，找不到 node、npm 这些工具，AI 跑测试会用到。
@@ -35,15 +46,14 @@ function startServer() {
     },
   });
   serverRunning = true;
-  // 出问题时看这里。每次打开重新写。
-  const log = createWriteStream(join(home, "log.txt"), { mode: 0o600 });
+  const log = openLog();
   server.stdout.pipe(log, { end: false });
   server.stderr.pipe(log, { end: false });
   server.on("message", onServerMessage);
   server.on("exit", () => {
     serverRunning = false;
     if (quitting) app.quit();
-    else fail("渐识的后台停了", `重新打开渐识就好，聊天记录都还在。\n\n如果总是这样，原因写在这个文件里：\n${join(home, "log.txt")}`);
+    else fail("渐识的后台停了", `重新打开渐识就好，聊天记录都还在。\n\n如果总是这样，原因写在这个文件的最后：\n${join(home, "log.txt")}`);
   });
 }
 

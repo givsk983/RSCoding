@@ -10,7 +10,7 @@ import { cluesState, deleteClue, extractNow, setExtractor, startAutoExtraction, 
 import {
   addBoardMessage, addIdea, addImage, addMessage, createBoard, createConversation, deleteConversation, deleteIdea, deleteOverview, getBoard,
   getConversation, getImage, getJob, type IdeaStatus, ideaStatuses, listBoards, listConversations, listIdeas, listImages, listMessages,
-  listProblems, setBoardFolder, setBoardLook, updateBoard, updateIdea,
+  listProblems, setBoardFolder, setBoardLook, startBackups, updateBoard, updateIdea,
 } from "./db.ts";
 import { watch } from "./events.ts";
 import { actOnJob, goBack, handleProblem, jobDiff, markProblem, MAX_RUNNING, recoverJobs, startJob, stopJobs, workers } from "./jobs.ts";
@@ -504,6 +504,7 @@ server.listen(PORT, HOST, () => {
   if (!inApp) console.log("用的时候不要关这个窗口。想退出，直接关掉窗口就行。");
   tellShell({ type: "ready" });
   openBrowser();
+  startBackups();
   startAutoExtraction();
   recoverJobs().catch(console.error);
   void cleanLooks();

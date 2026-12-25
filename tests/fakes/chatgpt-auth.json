@@ -1,0 +1,1 @@
+{"host_id":"urn:uuid:x","account":{"client_id":"c","subject":"s","email":"test@example.com"},"tokens":{"id_token":"a","access_token":"b","refresh_token":"c","scopes":["chatgpt.tokens.use.direct"],"expires_at":99999999999999}}
