@@ -1,0 +1,5 @@
+# 聊天记录和登录凭证，不要上传
+data/
+.env
+node_modules/
+.DS_Store

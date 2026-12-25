@@ -1,0 +1,349 @@
+// 让 AI 动手：复制项目 → AI 在副本里做 → 用户看过再采用，采用后还能撤销。
+// 可以同时做几件，各做各的副本；采用时和项目后来的改动合到一起，合不上就交给用户决定。
+import { existsSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  addJob, deleteJob, dropProblemsOf, getBoard, getJob, getVersion, type Idea, isIdeaTaken, type Job, listAppliedJobs, listIdeas,
+  listJobIds, listJobs, listOtherWork, listProblems, listVersions, markInterrupted, type Problem, saveJob, setHandledProblems,
+  setIdeaStatus, setProblem, type Version,
+} from "./db.ts";
+import { emit } from "./events.ts";
+import { type Chosen, type Effort, models } from "./models.ts";
+import { jobsDir, sourceDir } from "./paths.ts";
+import { collector, reportGuide } from "./problems.ts";
+import { type Step, workWithClaude } from "./providers/claude.ts";
+import { ProviderError } from "./providers/types.ts";
+import { changeProject, inTurn, previewRestore, restore } from "./versions.ts";
+import {
+  applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, moveIn, reveal,
+  settled, SPARE, undoChanges,
+} from "./workspace.ts";
+
+const MAX_STEPS = 200;
+/** 最多几个 AI 同时动手。再多的话，订阅额度用得太快，用户也看不过来。 */
+export const MAX_RUNNING = 3;
+
+/** 能动手的模型。目前只有 Claude Code 的限制逐项试过。 */
+export const workers = models.filter(({ provider }) => provider === "claude");
+
+const workerPrompt = `你替用户动手做事。用户基本没写过代码，看不懂代码，中途也没法回答你的问题。
+
+当前文件夹是用户项目的一份副本。你做完后，用户会看你的总结，决定要不要采用。
+
+输入是 JSON：
+- task、note：要做的这件事。
+- request：用户这次的补充要求，可能为空。
+- project、background：这个项目是什么、现在的样子。
+- earlier：如果有，是你之前几次做这件事时用户的要求和你的总结，改动已经在文件夹里了。这次接着做 request。
+- others：如果有，是别的 AI 正在另外的副本里做的事。不要替它们做，也尽量少动和你这件事无关的地方，这样大家的改动才合得到一起。
+- known：如果有，是已经报告过的问题。
+- merge：如果有，这次只处理撞车，见下面。
+
+怎么做：
+- 先看项目里的说明文件和相关的代码，照它已有的写法和语言来。
+- 只做这一件事，改动尽量小，不顺手改别的。
+- 文件夹是空的，就从头做一个最小但能用的版本，优先用不需要安装东西的做法。
+- 拿不准的地方，选最合理的做法，在总结里说明你选了什么。
+- 能检查的就检查，例如语法检查、运行项目已有的测试。临时文件放在当前文件夹里，用完删掉。
+- 运行命令时，description 用简短的中文写，用户会看到。
+
+环境限制：
+- 只能读写当前文件夹。命令不能联网，不能安装依赖，也不能启动网页服务。
+- 副本里没有 node_modules、.gitignore 忽略的文件和密钥文件，看到缺少它们是正常的。
+- 被限制拦住时，换一种做法，或者在总结里如实说明，不要想办法绕过。
+- 不要写入密码、密钥。需要用户自己提供的，在总结里告诉他放在哪里。
+- 应用环境可能自动附带邮箱、文件夹路径、系统版本等信息，不要写进项目，也不要提起。
+
+处理撞车（有 merge 时）：
+你做这件事的时候，用户的项目也变了，有几处合不到一起。文件夹已经换成项目最新的样子，你的改动里合得上的已经放好，剩下的列在 merge 里。how 的意思：
+- text：文件里用 <<<<<<< 项目现在、||||||| 开工时、======= 和 >>>>>>> 你的改动 标出了合不上的几处。两边想做到的都要保留，标记全部删掉。
+- deleted_by_you：你删了它，项目里后来又改过它，现在放的是项目里的样子。想清楚还该不该删。
+- deleted_in_project：项目里后来删了它，现在放的是你改过的样子。想清楚还该不该留。
+- binary：不是文字，没法合。原位放的是项目里的样子，你的版本放在旁边，文件名后面多了 ${SPARE}。
+- blocked：你的文件要放的位置被别的东西占着，可能是不给你看的文件、链接，或者只差大小写的文件。你的版本放在旁边，文件名后面多了 ${SPARE}。换个名字或位置放。
+没法两全时，以项目现在的样子为准，并报告 decide。总结里说清楚每一处是怎么合的。
+
+${reportGuide}
+
+最后一条回复是给用户的总结，用大白话，不贴代码，不超过 300 字：
+1. 做成了什么。
+2. 采用之后怎么试，写成逐条步骤，说清楚会看到什么。
+3. 没做完的、没检查过的，如实写出来；没有就不写。已经用【问题】报告过的，不用再写一遍。`;
+
+const live = new Map<string, { abort: AbortController; steps: Step[] }>();
+
+const jobDir = (id: string) => join(jobsDir, id);
+const work = (id: string) => join(jobDir(id), "work");
+
+/** 页面要显示的任务。self：改的是渐识自己，采用后要重新打包安装。 */
+export const jobsState = (boardId: string) =>
+  listJobs(boardId).map((job) => ({ ...job, steps: live.get(job.id)?.steps ?? [], self: job.folder === sourceDir }));
+
+/** 这场头脑风暴选的项目有哪些历史版本，从新到旧。 */
+export function versionsState(boardId: string): Pick<Version, "id" | "kind" | "title" | "created_at">[] {
+  const folder = getBoard(boardId)?.folder;
+  return folder ? listVersions(folder).map(({ id, kind, title, created_at }) => ({ id, kind, title, created_at })) : [];
+}
+
+const changed = (boardId: string) => emit(boardId, {
+  type: "jobs", jobs: jobsState(boardId), problems: listProblems(boardId), ideas: listIdeas(boardId), versions: versionsState(boardId),
+});
+
+/** 准备好副本。返回 false 表示不用 AI 动手了：想合的地方，现在已经没有撞车。 */
+async function prepare(job: Job): Promise<boolean> {
+  const dir = jobDir(job.id);
+  const last = job.turns.at(-1)!;
+  // 上次还没复制完就断了的，重新复制。
+  if (!existsSync(join(dir, "result"))) {
+    await rm(dir, { recursive: true, force: true });
+    await inTurn(job.folder, () => copyProject(job.folder, dir));
+    await collectChanges(dir);
+    delete last.merge; // 是从头开始的，没有撞车要处理了
+    return true;
+  }
+  if (!last.merge) return true;
+  if (!last.merge.length) {
+    last.merge = await inTurn(job.folder, () => freshen(job.folder, dir, job.changes));
+    // 先记下撞车的地方，再换副本。反过来的话，中途断了就不知道文件里还有没合好的标记。
+    if (getJob(job.id)) saveJob(job);
+  }
+  await moveIn(dir);
+  return last.merge.length > 0;
+}
+
+async function perform(id: string): Promise<void> {
+  const job = getJob(id)!;
+  const board = getBoard(job.board_id)!;
+  const { abort, steps } = live.get(id)!;
+  const last = job.turns.at(-1)!;
+  const takeProblems = collector(job, () => changed(job.board_id));
+  let error: string | null = null;
+  try {
+    const needed = await prepare(job);
+    if (!needed) {
+      job.turns.pop();
+    } else if (!abort.signal.aborted) {
+      const others = listOtherWork(job.folder, id);
+      const known = listProblems(job.board_id).filter(({ status }) => status !== "done").map(({ title }) => title);
+      const summary = await workWithClaude({
+        mode: "work",
+        model: job.model,
+        effort: job.effort as Effort,
+        system: workerPrompt,
+        input: {
+          task: job.title, note: job.note, request: last.request, project: board.topic, background: board.background,
+          ...(job.turns.length > 1 && { earlier: job.turns.slice(0, -1).map(({ request, summary }) => ({ request, summary })) }),
+          ...(others.length && { others }),
+          ...(known.length && { known }),
+          ...(last.merge && { merge: last.merge }),
+        },
+        cwd: work(id),
+        signal: abort.signal,
+        onStep: (step) => {
+          steps.push(step);
+          if (steps.length > MAX_STEPS) steps.shift();
+          emit(job.board_id, { type: "step", id, steps });
+        },
+        onText: (text) => { if (getJob(id)) takeProblems(text); },
+      });
+      if (getJob(id)) last.summary = takeProblems(summary);
+    }
+    if (!abort.signal.aborted) {
+      if (last.merge && !await settled(jobDir(id), last.merge)) {
+        last.summary = "";
+        error = "merge_unfinished";
+      }
+      job.changes = await collectChanges(jobDir(id));
+    }
+  } catch (failure) {
+    error = failure instanceof ProviderError ? failure.code : "unknown";
+    if (!(failure instanceof ProviderError)) console.error(failure);
+  }
+  live.delete(id);
+  // 做的过程中，这个任务可能已经随头脑风暴一起删掉。
+  if (!getJob(id)) return void await rm(jobDir(id), { recursive: true, force: true });
+  saveJob({ ...job, status: error || abort.signal.aborted ? "stopped" : "ready", error });
+  changed(job.board_id);
+}
+
+function start(id: string, boardId: string): void {
+  live.set(id, { abort: new AbortController(), steps: [] });
+  changed(boardId);
+  perform(id).catch(console.error);
+}
+
+function checkRoom(): void {
+  if (live.size >= MAX_RUNNING) throw new ProviderError("job_running");
+}
+
+/** 派一个 AI 从项目现在的样子开始，做一件新的事。 */
+function send(boardId: string, task: Pick<Job, "idea_id" | "title" | "note">, { id: model, effort }: Chosen, request: string): string {
+  const { folder } = getBoard(boardId)!;
+  if (!folder) throw new ProviderError("no_folder");
+  checkFolder(folder); // 选好之后，文件夹可能被移走了
+  checkRoom();
+  return addJob({ ...task, board_id: boardId, model, effort, folder, turns: [{ request, summary: "" }] });
+}
+
+export function startJob(boardId: string, idea: Idea, worker: Chosen, request: string): void {
+  if (isIdeaTaken(idea.id)) throw new ProviderError("job_pending");
+  const id = send(boardId, { idea_id: idea.id, title: idea.text, note: idea.note }, worker, request);
+  setIdeaStatus(idea.id, "doing");
+  start(id, boardId);
+}
+
+/** 用户点了头，派 AI 去处理一个问题。 */
+export function handleProblem(boardId: string, problem: Problem, worker: Chosen, request: string): void {
+  if (problem.status !== "open") throw new ProviderError("problem_changed");
+  const { id, kind, title, detail, source } = problem;
+  const reporter = problem.job_id === null ? undefined : getJob(problem.job_id);
+  // “做不下去”和“要你决定”说的是那件事本身：成果还没采用，就在它的副本里接着做。
+  if (kind !== "found" && reporter && reporter.status !== "applied") {
+    if (reporter.status === "running" || acting.has(reporter.id)) throw new ProviderError("problem_busy");
+    const about = `处理你报告的这个问题：${title}${detail ? `。${detail}` : ""}`;
+    continueJob(reporter, request ? `${about}\n用户的回答：${request}` : about, () => setProblem(id, "doing", reporter.id));
+    return;
+  }
+  const note = `${detail}${detail ? "\n" : ""}（这是另一个 AI 做“${source}”时报告的问题。）`;
+  const jobId = send(boardId, { idea_id: null, title, note }, worker, request);
+  setProblem(id, "doing", jobId);
+  start(jobId, boardId);
+}
+
+/** 问题不用管了，或者又想管了。 */
+export function markProblem(problem: Problem, status: "open" | "dropped"): void {
+  if (problem.status !== (status === "open" ? "dropped" : "open")) throw new ProviderError("problem_changed");
+  setProblem(problem.id, status, null);
+}
+
+/** 接着做：在原来的副本里，按新的要求继续。merge 是只处理和项目撞车的地方。 */
+function continueJob(job: Job, request: string, before = () => {}, merge = false): void {
+  checkRoom();
+  const last = job.turns.at(-1)!;
+  // 上次没做完就停下的，保留那次的要求；撞车还没处理完的，接着处理。
+  const clashes = merge ? [] : last.summary ? undefined : last.merge;
+  const turns = [...job.turns, { request, summary: "", ...(clashes && { merge: clashes }) }];
+  saveJob({ ...job, status: "running", turns, error: null, overlap: [] });
+  setProgress(job, "doing");
+  before();
+  start(job.id, job.board_id);
+}
+
+/** 一件事有了进展，它对应的点子和正在处理的问题跟着变。 */
+function setProgress({ id, idea_id }: Job, status: "todo" | "doing" | "done"): void {
+  if (idea_id) setIdeaStatus(idea_id, status);
+  setHandledProblems(id, status === "todo" ? "open" : status);
+}
+
+/** 正在处理的操作，防止连点。 */
+const acting = new Set<string>();
+
+/** 排队等着改项目的时候，这件事可能已经被收起或删掉了。 */
+function checkSame({ id, status }: Job): void {
+  if (getJob(id)?.status !== status) throw new ProviderError("job_changed");
+}
+
+async function apply(job: Job): Promise<void> {
+  checkFolder(job.folder);
+  try {
+    await changeProject(job.folder, "apply", job.title, async () => {
+      checkSame(job);
+      const overlap = await applyChanges(job.folder, jobDir(job.id), job.changes);
+      saveJob({ ...job, status: "applied", overlap });
+      setProgress(job, "done");
+    });
+  } catch (failure) {
+    // 合不上：项目一个字都没动，把撞车的文件记下来，让用户决定怎么办。
+    if (failure instanceof ConflictError && getJob(job.id)) saveJob({ ...job, overlap: failure.files });
+    throw failure;
+  }
+}
+
+async function undo(job: Job): Promise<void> {
+  checkFolder(job.folder);
+  await changeProject(job.folder, "undo", job.title, async () => {
+    checkSame(job);
+    await undoChanges(job.folder, jobDir(job.id));
+    saveJob({ ...job, status: "ready", overlap: [] });
+    setProgress(job, "doing");
+    await clearDone(jobDir(job.id));
+  });
+}
+
+/** 用户对任务的每一种操作。状态对不上时报错，例如连点了两次“采用”。 */
+export async function actOnJob(job: Job, action: string, request: string): Promise<void> {
+  const allowed: Record<string, Job["status"][]> = {
+    continue: ["ready", "stopped"], stop: ["running"], apply: ["ready"], merge: ["ready"], undo: ["applied"], discard: ["ready", "stopped"],
+    dismiss: ["applied"], reveal: ["ready", "stopped", "applied"],
+  };
+  if (!allowed[action]?.includes(job.status) || (acting.has(job.id) && action !== "stop")) throw new ProviderError("job_changed");
+  // 副本被手动删掉后，没有东西可以采用，也没有东西可以恢复。
+  const missing = !existsSync(join(jobDir(job.id), "result")) || (action === "undo" && !canUndo(jobDir(job.id)));
+  if (["apply", "merge", "undo", "reveal"].includes(action) && missing) throw new ProviderError("job_missing");
+  if (action === "stop") return live.get(job.id)?.abort.abort();
+  if (action === "continue" || action === "merge") return continueJob(job, request, undefined, action === "merge");
+  acting.add(job.id);
+  try {
+    if (action === "apply") await apply(job);
+    else if (action === "undo") await undo(job);
+    else if (action === "reveal") await reveal(work(job.id));
+    else {
+      if (action === "discard") {
+        setProgress(job, "todo");
+        dropProblemsOf(job.id);
+      }
+      deleteJob(job.id);
+      await rm(jobDir(job.id), { recursive: true, force: true });
+    }
+  } finally {
+    acting.delete(job.id);
+    changed(job.board_id);
+  }
+}
+
+export async function jobDiff(job: Job, path: string): Promise<string> {
+  const change = job.changes.find((item) => item.path === path);
+  if (!change) throw new ProviderError("job_missing");
+  return diffOf(jobDir(job.id), change);
+}
+
+/** 退回到以前的版本。preview 只返回会改动哪些文件，不动手。 */
+export async function goBack(boardId: string, versionId: string, preview: boolean): Promise<Change[]> {
+  const version = getVersion(versionId);
+  if (!version || version.folder !== getBoard(boardId)?.folder) throw new ProviderError("version_missing");
+  checkFolder(version.folder);
+  if (preview) return previewRestore(version);
+  // 正在做的和还没采用的不受影响：它们在自己的副本里，采用时会和退回后的样子合。
+  await restore(version);
+  // 已经采用的，“撤销”对不上了，要换回来就再从历史版本里选。先全部收起，再删副本。
+  const ids = listAppliedJobs(version.folder);
+  ids.forEach(deleteJob);
+  await Promise.all(ids.map((id) => rm(jobDir(id), { recursive: true, force: true })));
+  changed(boardId);
+  return [];
+}
+
+/** 删除一场头脑风暴之前调用：停掉它的任务，删掉副本。 */
+export function removeJobs(boardId: string): void {
+  for (const { id, folder } of listJobs(boardId)) {
+    const running = live.get(id);
+    // 正在做的，等它停下来后由 perform 清理。其余的排队删：可能正好有一件在采用，要等它改完。
+    if (running) running.abort.abort();
+    else inTurn(folder, () => rm(jobDir(id), { recursive: true, force: true })).catch(console.error);
+  }
+}
+
+export function stopJobs(): void {
+  for (const { abort } of live.values()) abort.abort();
+}
+
+/** app 启动成功后调用。不能更早：重复打开 app 时，前一个可能还在干活。 */
+export async function recoverJobs(): Promise<void> {
+  markInterrupted();
+  // 上次删到一半就退出的话，会留下没人要的副本。
+  const ids = new Set(listJobIds());
+  for (const name of await readdir(jobsDir).catch(() => [])) {
+    if (!ids.has(name)) await rm(join(jobsDir, name), { recursive: true, force: true });
+  }
+}

@@ -1,0 +1,431 @@
+// 让 AI 动手时的文件处理。AI 只在副本里改，用户点了“采用”才写回真正的项目。
+// 一次任务的文件夹里有：
+//   base   开始时项目的样子，用来对比、发现冲突和撤销
+//   work   AI 干活的地方
+//   result AI 每次做完时改动过的文件，用户看到的和采用的都是这一份
+//   done   采用时真正改到项目里的文件：before 是改之前，after 是改之后，撤销时用
+//   next   撞车后重新准备的副本，准备好了就换掉上面几个
+//   git    只用来列文件的空 git 仓库，不会动用户自己的 git
+//   package.json  空的。Node 会往上层文件夹找它，找到这里就停，不会因为更上层不许读而报错
+import { execFile } from "node:child_process";
+import { constants, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join, relative, sep } from "node:path";
+import { promisify } from "node:util";
+import { dataDir } from "./paths.ts";
+import { ProviderError } from "./providers/types.ts";
+import { askFolder, inApp } from "./shell.ts";
+
+const run = promisify(execFile);
+const MAX_FILES = 20_000;
+const MAX_BYTES = 500_000_000;
+const MAX_DIFF = 200_000;
+
+// 不复制、也不会改到的文件：依赖、系统杂项、各种 AI 工具自己的设置，以及常见的密钥文件。
+const SKIP = [
+  ".git", "node_modules", ".venv", "venv", "__pycache__", ".DS_Store", ".claude", ".gemini", ".agents",
+  ".env", ".env.*", "!.env.example", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc",
+];
+
+export interface Change {
+  path: string;
+  kind: "added" | "modified" | "deleted";
+}
+
+/** AI 改过的一个文件，和项目后来的改动合不到一起。how 的意思写在 jobs.ts 给 AI 的说明里。 */
+export interface Clash {
+  path: string;
+  how: "text" | "binary" | "deleted_by_you" | "deleted_in_project" | "blocked";
+}
+
+/** 有文件后来又被改过，合不上，不能直接覆盖。 */
+export class ConflictError extends Error {
+  files: string[];
+  constructor(files: string[]) {
+    super("job_conflict");
+    this.files = files;
+  }
+}
+
+const within = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+
+// ---------- 选文件夹 ----------
+
+/** 弹出系统的选文件夹窗口。用户取消时返回 undefined。 */
+export async function pickFolder(prompt: string): Promise<string | undefined> {
+  if (inApp) return askFolder(prompt);
+  try {
+    const { stdout } = await run("osascript", [
+      "-e", "on run argv", "-e", "activate", "-e", "POSIX path of (choose folder with prompt (item 1 of argv))", "-e", "end run", prompt,
+    ]);
+    return stdout.trim().replace(/(?<=.)\/$/, "") || undefined;
+  } catch (error: any) {
+    if (/-128/.test(String(error.stderr))) return undefined;
+    throw error;
+  }
+}
+
+/** 只接受具体的项目文件夹，不接受整个桌面、个人文件夹或系统文件夹。返回真实路径。 */
+export function checkFolder(folder: string): string {
+  const bad = new ProviderError("bad_folder");
+  let real: string;
+  try {
+    real = realpathSync(folder);
+    if (!statSync(real).isDirectory()) throw bad;
+  } catch {
+    throw bad;
+  }
+  const home = realpathSync(homedir());
+  const system = ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/opt", "/dev", "/private/etc", "/private/var"];
+  if (within(real, home) || within(realpathSync(dataDir), real) || system.some((path) => within(path, real))) throw bad;
+  if (within(home, real)) {
+    const parts = relative(home, real).split(sep);
+    const shared = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", "Applications"];
+    if (parts[0].startsWith(".") || parts[0] === "Library" || (parts.length === 1 && shared.includes(parts[0]))) throw bad;
+  }
+  return real;
+}
+
+// ---------- 列文件、复制 ----------
+
+export function git(args: string[], cwd: string, input = "", env: NodeJS.ProcessEnv = {}) {
+  const running = run("git", args, {
+    cwd,
+    maxBuffer: 50_000_000,
+    // 不读用户的 git 配置，免得受里面的设置影响。
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...env },
+  });
+  running.child.stdin!.on("error", () => {}); // git 提前退出时，由它的退出码报告原因
+  running.child.stdin!.end(input);
+  return running;
+}
+
+/** 取一个普通文件的信息；不存在、是链接、或者经过链接跑到了外面，都返回 undefined。 */
+export async function fileAt(root: string, path: string) {
+  const full = join(root, path);
+  try {
+    const info = await lstat(full);
+    const real = relative(await realpath(root), await realpath(full));
+    return info.isFile() && real.normalize("NFC") === path.normalize("NFC") ? info : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 列出项目里的文件，按 .gitignore 和 SKIP 跳过。dir 里会建一个只属于渐识的 git 仓库。 */
+async function listFiles(root: string, dir: string): Promise<string[]> {
+  const gitDir = join(dir, "git");
+  if (!existsSync(gitDir)) await git(["init", "--quiet", "--bare", gitDir], dir);
+  const { stdout } = await git([
+    `--git-dir=${gitDir}`, `--work-tree=${root}`, "ls-files", "--others", "-z", "--exclude-standard",
+    ...SKIP.flatMap((pattern) => ["-x", pattern]),
+  ], root);
+  const skipData = relative(root, realpathSync(dataDir));
+  return stdout.split("\0").filter((path) => path && !path.endsWith("/") && !within(skipData, path));
+}
+
+async function copy(from: string, to: string): Promise<void> {
+  await mkdir(dirname(to), { recursive: true });
+  await copyFile(from, to, constants.COPYFILE_FICLONE);
+}
+
+/** 项目里要复制、要存版本的文件：只要普通文件，不要链接。太大时报错。 */
+export async function projectFiles(folder: string, dir: string): Promise<string[]> {
+  const listed = await listFiles(folder, dir);
+  if (listed.length > MAX_FILES) throw new ProviderError("project_too_big");
+  const files: string[] = [];
+  let bytes = 0;
+  for (const path of listed) {
+    const info = await fileAt(folder, path);
+    if (!info) continue;
+    bytes += info.size;
+    if (bytes > MAX_BYTES) throw new ProviderError("project_too_big");
+    files.push(path);
+  }
+  return files;
+}
+
+/** 把项目复制成 base 和 work 两份。 */
+export async function copyProject(folder: string, jobDir: string): Promise<void> {
+  await mkdir(join(jobDir, "base"), { recursive: true });
+  await mkdir(join(jobDir, "work"), { recursive: true });
+  await writeFile(join(jobDir, "package.json"), "{}\n");
+  for (const path of await projectFiles(folder, jobDir)) {
+    await copy(join(folder, path), join(jobDir, "base", path));
+    await copy(join(jobDir, "base", path), join(jobDir, "work", path));
+  }
+}
+
+// ---------- 对比 ----------
+
+/** 一个文件夹里的全部普通文件，包括下级文件夹里的。 */
+const filesIn = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile()).map((entry) => relative(dir, join(entry.parentPath, entry.name)));
+
+/** 两个位置的同一个文件是否一样；都不存在也算一样。 */
+async function same(rootA: string, rootB: string, path: string): Promise<boolean> {
+  const [a, b] = await Promise.all([fileAt(rootA, path), fileAt(rootB, path)]);
+  if (!a || !b) return !a && !b;
+  if (a.size !== b.size) return false;
+  const [left, right] = await Promise.all([readFile(join(rootA, path)), readFile(join(rootB, path))]);
+  return left.equals(right);
+}
+
+/** 找出 AI 改了哪些文件，并把改后的样子存进 result。 */
+export async function collectChanges(jobDir: string): Promise<Change[]> {
+  const [base, work, result] = ["base", "work", "result"].map((name) => join(jobDir, name));
+  await rm(result, { recursive: true, force: true });
+  await mkdir(result, { recursive: true });
+  // AI 可能改了 .gitignore，所以原来就有的文件不能只看现在列出来的。
+  const paths = [...new Set([...filesIn(base), ...await listFiles(work, jobDir)])].sort();
+
+  const changes: Change[] = [];
+  for (const path of paths) {
+    if (await same(base, work, path)) continue;
+    const [old, now] = await Promise.all([fileAt(base, path), fileAt(work, path)]);
+    if (now) await copy(join(work, path), join(result, path));
+    changes.push({ path, kind: !old ? "added" : now ? "modified" : "deleted" });
+  }
+  return changes;
+}
+
+/** 一个文件改动前后的对比，只留有变化的部分。二进制文件返回空文字。 */
+export async function diffOf(jobDir: string, { path, kind }: Change): Promise<string> {
+  const side = (name: string, missing: boolean) => (missing ? "/dev/null" : join(name, path));
+  const args = ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--",
+    side("base", kind === "added"), side("result", kind === "deleted")];
+  // 有差别时 git 的退出码是 1，不算出错。
+  const { stdout } = await git(args, jobDir).catch((error) => {
+    if (error.code === 1) return error as { stdout: string };
+    throw error;
+  });
+  const start = stdout.indexOf("\n@@");
+  return start < 0 ? "" : stdout.slice(start + 1, start + 1 + MAX_DIFF);
+}
+
+// ---------- 采用、撤销 ----------
+
+/** 把 folder 里的文件从 from 的样子换成 to 的样子。先全部核对，有一个对不上就什么都不改。 */
+export async function replace(folder: string, from: string, to: string, paths: string[]): Promise<void> {
+  const root = await realpath(folder);
+  const gone: string[] = [];
+  const kept: string[] = [];
+  for (const path of paths) (await fileAt(to, path) ? kept : gone).push(path);
+  const conflicts: string[] = [];
+  for (const path of paths) {
+    if (!await same(root, from, path) || !await safeTarget(root, path, gone)) conflicts.push(path);
+  }
+  if (conflicts.length) throw new ConflictError(conflicts);
+
+  const put = async (source: string, path: string) => {
+    const target = join(root, path);
+    const info = await fileAt(source, path);
+    if (!info) {
+      // Mac 的文件名不分大小写，先确认那里真的是这个文件，免得删掉只差大小写的另一个。
+      if (await fileAt(root, path)) await rm(target);
+      // 文件夹空了就一起删掉；rmdir 遇到还有东西的文件夹会报错，不会误删。
+      for (let parent = dirname(target); parent !== root; parent = dirname(parent)) {
+        if (!await rmdir(parent).then(() => true, () => false)) break;
+      }
+      return;
+    }
+    await mkdir(dirname(target), { recursive: true });
+    // 已有的文件保留原来的权限，新文件用副本里的权限。
+    await writeFile(target, await readFile(join(source, path)), { mode: info.mode });
+  };
+  // 先删后写：只改了大小写的文件名，在 Mac 上指的是同一个文件，反过来做会把刚写好的删掉。
+  try {
+    for (const path of [...gone, ...kept]) await put(to, path);
+  } catch (error) {
+    // 前面核对过每个文件都是 from 的样子，所以全部放回去就是原样。
+    const added: string[] = [];
+    const old: string[] = [];
+    for (const path of paths) (await fileAt(from, path) ? old : added).push(path);
+    for (const path of [...added, ...old]) await put(from, path).catch(console.error);
+    throw error;
+  }
+}
+
+/**
+ * 能不能写到这个位置：是空的或普通文件，而且上级文件夹没有通过链接跑到项目外面。
+ * leaving 是这次会一起删掉的文件，它们占着的位置当作空的。
+ */
+async function safeTarget(root: string, path: string, leaving: string[]): Promise<boolean> {
+  const target = join(root, path);
+  const names = new Set(leaving.map((name) => name.normalize("NFC")));
+  const isLeaving = (full: string) => names.has(relative(root, full).normalize("NFC"));
+  const info = await lstat(target).catch(() => undefined);
+  if (info?.isDirectory()) {
+    // 文件夹要变成同名的文件：里面的东西都会删掉才行。
+    const inside = readdirSync(target, { recursive: true, withFileTypes: true }).filter((entry) => !entry.isDirectory());
+    if (!inside.length || !inside.every((entry) => isLeaving(join(entry.parentPath, entry.name)))) return false;
+  } else if (info) {
+    if (!info.isFile()) return false;
+    // 找得到、名字却对不上：那是只差大小写的另一个文件。
+    if (!await fileAt(root, path) && !isLeaving(await realpath(target))) return false;
+  }
+  let parent = dirname(target);
+  while (!existsSync(parent)) parent = dirname(parent);
+  if ((await realpath(parent)).normalize("NFC") !== parent.normalize("NFC")) return false;
+  return statSync(parent).isDirectory() || isLeaving(parent);
+}
+
+/** 合不上的地方，在文件里用这些名字标出来。 */
+const SIDES = ["项目现在", "开工时", "你的改动"];
+/** 不能放进原位的“你的版本”，先放在旁边，文件名后面加上这个。 */
+export const SPARE = ".mine";
+
+/**
+ * 把 from → to 的改动，合到 root 现在的样子上。只算结果，不动 root。
+ * 结果放进 out：before 是 root 现在的样子，after 是合好的样子，都只放会变的文件。
+ */
+async function merge(root: string, from: string, to: string, paths: string[], out: string): Promise<{ merged: string[]; clashes: Clash[] }> {
+  const [before, after] = [join(out, "before"), join(out, "after")];
+  await rm(out, { recursive: true, force: true });
+  await mkdir(before, { recursive: true });
+  await mkdir(after, { recursive: true });
+  const empty = join(out, "empty");
+  await writeFile(empty, "");
+  const leaving: string[] = [];
+  for (const path of paths) if (!await fileAt(to, path)) leaving.push(path);
+
+  const merged: string[] = [];
+  const clashes: Clash[] = [];
+  for (const path of paths) {
+    if (await same(root, to, path)) continue; // 已经是那个样子了
+    const clash = (how: Clash["how"]) => clashes.push({ path, how });
+    if (!await safeTarget(root, path, leaving)) {
+      clash("blocked");
+      continue;
+    }
+    const [now, old, mine] = await Promise.all([root, from, to].map((dir) => fileAt(dir, path)));
+    const result = join(after, path);
+    if (now) await copy(join(root, path), join(before, path));
+    if (await same(root, from, path)) {
+      if (mine) await copy(join(to, path), result);
+    } else if (!mine) {
+      clash("deleted_by_you");
+      await copy(join(root, path), result);
+    } else if (!now) {
+      clash("deleted_in_project");
+      await copy(join(to, path), result);
+    } else {
+      await copy(join(root, path), result);
+      // 退出码：0 是合好了，1 到 127 是有几处合不上，255 是二进制文件。
+      const code = await git(
+        ["merge-file", "--diff3", ...SIDES.flatMap((name) => ["-L", name]), "--", result, old ? join(from, path) : empty, join(to, path)], out,
+      ).then(() => 0, (error) => error.code);
+      if (typeof code !== "number") throw new Error(`git merge-file: ${code}`);
+      if (code === 0) merged.push(path);
+      else if (code < 128) clash("text");
+      else {
+        await copy(join(root, path), result);
+        clash("binary");
+      }
+    }
+  }
+  return { merged, clashes };
+}
+
+/** merge 算出来要变的文件。 */
+const mergedPaths = (out: string) => [...new Set(["before", "after"].flatMap((name) => filesIn(join(out, name))))];
+
+const doneDir = (jobDir: string) => join(jobDir, "done");
+
+/**
+ * 把 AI 的改动放进项目。项目后来变过的地方，能自动合的就合上，返回这些文件；有合不上的，就什么都不改。
+ */
+export async function applyChanges(folder: string, jobDir: string, changes: Change[]): Promise<string[]> {
+  const done = doneDir(jobDir);
+  // 上次采用到一半电脑关了，先放回采用之前的样子。
+  if (existsSync(done)) await undoChanges(folder, jobDir);
+  try {
+    const { merged, clashes } = await merge(
+      await realpath(folder), join(jobDir, "base"), join(jobDir, "result"), changes.map(({ path }) => path), done,
+    );
+    if (clashes.length) throw new ConflictError(clashes.map(({ path }) => path));
+    await replace(folder, join(done, "before"), join(done, "after"), mergedPaths(done));
+    return merged;
+  } catch (error) {
+    await clearDone(jobDir);
+    throw error;
+  }
+}
+
+/** 从项目里拿掉采用时放进去的改动，之后别的改动都留着；有拿不干净的，就什么都不改。 */
+export async function undoChanges(folder: string, jobDir: string): Promise<void> {
+  const done = doneDir(jobDir);
+  const back = join(jobDir, "back");
+  try {
+    const { clashes } = await merge(await realpath(folder), join(done, "after"), join(done, "before"), mergedPaths(done), back);
+    if (clashes.length) throw new ConflictError(clashes.map(({ path }) => path));
+    await replace(folder, join(back, "before"), join(back, "after"), mergedPaths(back));
+  } finally {
+    await rm(back, { recursive: true, force: true });
+  }
+}
+
+export const canUndo = (jobDir: string) => existsSync(doneDir(jobDir));
+/** 撤销完、状态也存好之后再调用，这样中途断了还能重来。 */
+export const clearDone = (jobDir: string) => rm(doneDir(jobDir), { recursive: true, force: true });
+
+// ---------- 撞车后重新准备副本 ----------
+
+/**
+ * 副本换成项目最新的样子，AI 之前的改动能合的先合上，合不上的标出来，返回这些地方。
+ * 先放在 next 里，全部准备好了再由 moveIn 换进来，中途断了不会弄坏原来的副本。
+ */
+export async function freshen(folder: string, jobDir: string, changes: Change[]): Promise<Clash[]> {
+  const next = join(jobDir, "next");
+  const out = join(next, "merge");
+  await rm(next, { recursive: true, force: true });
+  await copyProject(folder, next);
+  const [root, base, work, result] = [
+    await realpath(folder), await realpath(join(next, "base")), await realpath(join(next, "work")), join(jobDir, "result"),
+  ];
+  const { clashes } = await merge(base, join(jobDir, "base"), result, changes.map(({ path }) => path), out);
+  await replace(work, join(out, "before"), join(out, "after"), mergedPaths(out));
+  await rm(out, { recursive: true, force: true });
+
+  // 有的东西没复制给 AI 看（被忽略的、密钥、链接），但确实占着位置。
+  const kept = changes.filter(({ kind }) => kind !== "deleted").map(({ path }) => path);
+  const leaving = changes.filter(({ kind }) => kind === "deleted").map(({ path }) => path);
+  for (const path of kept) {
+    if (clashes.some((clash) => clash.path === path)) continue;
+    if (await safeTarget(root, path, leaving) && (await fileAt(base, path) || !await fileAt(root, path))) continue;
+    clashes.push({ path, how: "blocked" });
+    await rm(join(work, path), { force: true });
+  }
+  for (const { path, how } of clashes) {
+    if (how !== "binary" && how !== "blocked") continue;
+    if (await fileAt(result, path) && await safeTarget(work, path + SPARE, [])) await copy(join(result, path), join(work, path + SPARE));
+  }
+  await collectChanges(next);
+  return clashes;
+}
+
+/** 把准备好的 next 换进来。没有就什么都不做。 */
+export async function moveIn(jobDir: string): Promise<void> {
+  if (!existsSync(join(jobDir, "next"))) return;
+  const old = `${jobDir}.old`;
+  await rm(old, { recursive: true, force: true });
+  await rename(jobDir, old);
+  await rename(join(old, "next"), jobDir);
+  await rm(old, { recursive: true, force: true });
+}
+
+/** AI 处理完撞车的地方后，清掉放在旁边的文件，再看看有没有漏掉的标记。 */
+export async function settled(jobDir: string, clashes: Clash[]): Promise<boolean> {
+  let clean = true;
+  for (const { path, how } of clashes) {
+    if (how === "binary" || how === "blocked") await rm(join(jobDir, "work", path + SPARE), { force: true });
+    if (how !== "text" || !await fileAt(join(jobDir, "work"), path)) continue;
+    const text = await readFile(join(jobDir, "work", path));
+    if (text.includes(`<<<<<<< ${SIDES[0]}`) || text.includes(`>>>>>>> ${SIDES[2]}`)) clean = false;
+  }
+  return clean;
+}
+
+/** 在访达里打开副本。 */
+export const reveal = (path: string) => run("open", [path]);

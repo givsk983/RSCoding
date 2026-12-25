@@ -1,0 +1,20 @@
+{
+  "name": "jianshi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "会认识你的多模型问答 app（自用，本地运行）",
+  "type": "module",
+  "main": "desktop/main.js",
+  "scripts": {
+    "start": "node src/server.ts",
+    "app": "electron .",
+    "build": "node desktop/build.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.8.2"
+  }
+}

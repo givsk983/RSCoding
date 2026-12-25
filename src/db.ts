@@ -1,0 +1,756 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { dataDir } from "./paths.ts";
+import type { Change, Clash } from "./workspace.ts";
+
+const db = new DatabaseSync(join(dataDir, "jianshi.db"));
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+  PRAGMA secure_delete = ON;
+  CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    model TEXT,
+    content TEXT NOT NULL,
+    complete INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id);
+`);
+
+// user_version 记录数据库升级到了哪一版，旧数据库会从当时的版本依次升级。
+const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+
+if (version < 1) { // 线索
+  db.exec(`
+    BEGIN;
+    ALTER TABLE messages ADD COLUMN extracted INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE traits (
+      id TEXT PRIMARY KEY,
+      text TEXT NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('stated', 'inferred')),
+      aspect TEXT NOT NULL CHECK (aspect IN ('basics', 'life', 'mind', 'self', 'style')),
+      status TEXT NOT NULL DEFAULT 'clue'
+        CHECK (status IN ('clue', 'pending', 'confirmed', 'rejected', 'outdated')),
+      scope TEXT NOT NULL DEFAULT 'all' CHECK (scope IN ('all', 'work', 'study', 'invest')),
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL
+    );
+    CREATE TABLE evidence (
+      id TEXT PRIMARY KEY,
+      trait_id TEXT NOT NULL REFERENCES traits(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      quote TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (trait_id, message_id)
+    );
+    CREATE INDEX evidence_by_message ON evidence (message_id);
+    PRAGMA user_version = 1;
+    COMMIT;
+  `);
+}
+
+if (version < 2) { // 图片
+  db.exec(`
+    BEGIN;
+    CREATE TABLE images (
+      id TEXT PRIMARY KEY,
+      message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      jpeg BLOB NOT NULL
+    );
+    CREATE INDEX images_by_message ON images (message_id);
+    PRAGMA user_version = 2;
+    COMMIT;
+  `);
+}
+
+if (version < 3) { // 头脑风暴
+  db.exec(`
+    BEGIN;
+    CREATE TABLE boards (
+      id TEXT PRIMARY KEY,
+      topic TEXT NOT NULL,
+      background TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE board_messages (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      model TEXT,
+      angle TEXT,
+      content TEXT NOT NULL,
+      complete INTEGER NOT NULL DEFAULT 1,
+      recorded INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX board_messages_by_board ON board_messages (board_id);
+    CREATE TABLE ideas (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      parent_id TEXT REFERENCES ideas(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'idea' CHECK (status IN ('idea', 'todo', 'doing', 'done', 'dropped')),
+      message_id TEXT REFERENCES board_messages(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX ideas_by_board ON ideas (board_id);
+    CREATE INDEX ideas_by_parent ON ideas (parent_id);
+    CREATE INDEX ideas_by_message ON ideas (message_id);
+    PRAGMA user_version = 3;
+    COMMIT;
+  `);
+}
+
+if (version < 4) { // 让 AI 动手
+  db.exec(`
+    BEGIN;
+    ALTER TABLE boards ADD COLUMN folder TEXT;
+    CREATE TABLE jobs (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      idea_id TEXT REFERENCES ideas(id) ON DELETE SET NULL,
+      title TEXT NOT NULL,
+      note TEXT NOT NULL,
+      model TEXT NOT NULL,
+      folder TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('running', 'ready', 'stopped', 'applied')),
+      turns TEXT NOT NULL,
+      changes TEXT NOT NULL DEFAULT '[]',
+      error TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX jobs_by_board ON jobs (board_id);
+    CREATE INDEX jobs_by_idea ON jobs (idea_id);
+    PRAGMA user_version = 4;
+    COMMIT;
+  `);
+}
+
+if (version < 5) { // 以项目为中心：讨论时能看项目，每次采用留一个版本
+  db.exec(`
+    BEGIN;
+    ALTER TABLE boards ADD COLUMN look INTEGER NOT NULL DEFAULT 1;
+    CREATE TABLE overviews (
+      folder TEXT PRIMARY KEY,
+      text TEXT NOT NULL,
+      tree TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE versions (
+      id TEXT PRIMARY KEY,
+      folder TEXT NOT NULL,
+      tree TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('start', 'own', 'apply', 'undo', 'restore')),
+      title TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX versions_by_folder ON versions (folder);
+    PRAGMA user_version = 5;
+    COMMIT;
+  `);
+}
+
+if (version < 6) { // 边聊边干：几件事同时做，做的时候遇到的问题报到讨论里
+  db.exec(`
+    BEGIN;
+    ALTER TABLE jobs ADD COLUMN overlap TEXT NOT NULL DEFAULT '[]';
+    CREATE TABLE problems (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+      handler_id TEXT REFERENCES jobs(id) ON DELETE SET NULL,
+      source TEXT NOT NULL,
+      model TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('stuck', 'decide', 'found')),
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'doing', 'done', 'dropped')),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX problems_by_board ON problems (board_id);
+    CREATE INDEX problems_by_job ON problems (job_id);
+    CREATE INDEX problems_by_handler ON problems (handler_id);
+    PRAGMA user_version = 6;
+    COMMIT;
+  `);
+}
+
+if (version < 7) { // 能选思考强度：强度从 Gemini 的型号名字里分出来，动手的任务也各自记下
+  db.exec(`
+    BEGIN;
+    ALTER TABLE jobs ADD COLUMN effort TEXT NOT NULL DEFAULT 'medium';
+    UPDATE board_messages SET model = 'gemini-4-hydrogen' WHERE model = 'gemini-4-hydrogen-medium';
+    UPDATE settings SET value = 'gemini-helium' WHERE key = 'extractor' AND value = 'gemini-helium-low';
+    PRAGMA user_version = 7;
+    COMMIT;
+  `);
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  created_at: string;
+}
+
+export interface Message {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant";
+  /** 回答这条消息的模型；用户消息为 null。 */
+  model: string | null;
+  content: string;
+  /** 0 表示回答中途停止或出错，内容不完整。 */
+  complete: number;
+  created_at: string;
+}
+
+const statements = {
+  conversations: db.prepare(`
+    SELECT c.* FROM conversations c
+    ORDER BY (SELECT MAX(m.rowid) FROM messages m WHERE m.conversation_id = c.id) DESC`),
+  conversation: db.prepare("SELECT * FROM conversations WHERE id = ?"),
+  messages: db.prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY rowid"),
+  deleteConversation: db.prepare("DELETE FROM conversations WHERE id = ?"),
+  addConversation: db.prepare("INSERT INTO conversations (id, title, created_at) VALUES (?, ?, ?)"),
+  addMessage: db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, model, content, complete, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`),
+};
+
+export function listConversations(): Conversation[] {
+  return statements.conversations.all() as unknown as Conversation[];
+}
+
+export function getConversation(id: string): Conversation | undefined {
+  return statements.conversation.get(id) as unknown as Conversation | undefined;
+}
+
+export function listMessages(conversationId: string): Message[] {
+  return statements.messages.all(conversationId) as unknown as Message[];
+}
+
+export function createConversation(firstMessage: string): Conversation {
+  const oneLine = firstMessage.replace(/\s+/g, " ").trim();
+  const chars = [...oneLine];
+  const title = chars.length > 24 ? chars.slice(0, 24).join("") + "…" : oneLine;
+  const conversation = { id: randomUUID(), title, created_at: new Date().toISOString() };
+  statements.addConversation.run(conversation.id, conversation.title, conversation.created_at);
+  return conversation;
+}
+
+export function addMessage(
+  conversationId: string,
+  role: Message["role"],
+  content: string,
+  model: string | null = null,
+  complete = true,
+): string {
+  const id = randomUUID();
+  statements.addMessage.run(id, conversationId, role, model, content, complete ? 1 : 0, new Date().toISOString());
+  return id;
+}
+
+/** 删除对话，连同消息、图片和依据；只靠这段对话得来的线索也一起删掉。 */
+export function deleteConversation(id: string): void {
+  transaction(() => {
+    statements.deleteConversation.run(id);
+    // 用户确认过的“亲口说的”画像保留，其余没了依据就删。
+    db.exec(`
+      DELETE FROM traits
+      WHERE id NOT IN (SELECT trait_id FROM evidence) AND NOT (type = 'stated' AND status = 'confirmed');
+      UPDATE traits SET last_seen_at =
+        COALESCE((SELECT MAX(created_at) FROM evidence WHERE trait_id = traits.id), last_seen_at);
+    `);
+  });
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); // 让删掉的内容也从日志文件里消失
+}
+
+/** 要么全部成功，要么全部不变。 */
+export function transaction(work: () => void): void {
+  db.exec("BEGIN");
+  try {
+    work();
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+// ---------- 图片 ----------
+
+export interface Image {
+  id: string;
+  message_id: string;
+}
+
+const imageStatements = {
+  add: db.prepare("INSERT INTO images (id, message_id, jpeg) VALUES (?, ?, ?)"),
+  get: db.prepare("SELECT jpeg FROM images WHERE id = ?"),
+  list: db.prepare(`
+    SELECT i.id, i.message_id FROM images i JOIN messages m ON m.id = i.message_id
+    WHERE m.conversation_id = ? ORDER BY m.rowid, i.rowid`),
+};
+
+export function addImage(messageId: string, jpeg: Buffer): void {
+  imageStatements.add.run(randomUUID(), messageId, jpeg);
+}
+
+export function getImage(id: string): Buffer | undefined {
+  const row = imageStatements.get.get(id) as { jpeg: Uint8Array } | undefined;
+  return row && Buffer.from(row.jpeg);
+}
+
+export function listImages(conversationId: string): Image[] {
+  return imageStatements.list.all(conversationId) as unknown as Image[];
+}
+
+// ---------- 设置 ----------
+
+const readSetting = db.prepare("SELECT value FROM settings WHERE key = ?");
+const writeSetting = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value");
+
+export function getSetting(key: string): string | undefined {
+  return (readSetting.get(key) as { value: string } | undefined)?.value;
+}
+
+export function setSetting(key: string, value: string): void {
+  writeSetting.run(key, value);
+}
+
+// ---------- 线索 ----------
+
+export type TraitType = "stated" | "inferred";
+/** 线索说的是哪一方面：基本情况、生活、想法、性格与选择、交流方式。 */
+export const aspects = ["basics", "life", "mind", "self", "style"] as const;
+export type Aspect = (typeof aspects)[number];
+
+export interface Trait {
+  id: string;
+  text: string;
+  type: TraitType;
+  aspect: Aspect;
+  last_seen_at: string;
+}
+
+export interface Evidence {
+  trait_id: string;
+  quote: string;
+  created_at: string;
+  conversation_id: string;
+}
+
+export interface FoundClue {
+  /** 已有线索的 id；空表示新线索。 */
+  traitId?: string;
+  text: string;
+  type: TraitType;
+  aspect: Aspect;
+  message: Message;
+  quote: string;
+}
+
+const clueStatements = {
+  // 只取用户说的话，而且所在的对话已经停下来一段时间。
+  unextracted: db.prepare(`
+    SELECT m.* FROM messages m
+    WHERE m.role = 'user' AND m.extracted = 0
+      AND (SELECT MAX(n.created_at) FROM messages n WHERE n.conversation_id = m.conversation_id) <= ?
+    ORDER BY m.rowid`),
+  messageExists: db.prepare("SELECT 1 FROM messages WHERE id = ?"),
+  traitExists: db.prepare("SELECT 1 FROM traits WHERE id = ?"),
+  deleteTrait: db.prepare("DELETE FROM traits WHERE id = ?"),
+  markExtracted: db.prepare("UPDATE messages SET extracted = 1 WHERE id = ?"),
+  traits: db.prepare("SELECT id, text, type, aspect, last_seen_at FROM traits ORDER BY last_seen_at DESC, rowid DESC"),
+  evidence: db.prepare(`
+    SELECT e.trait_id, e.quote, e.created_at, m.conversation_id
+    FROM evidence e JOIN messages m ON m.id = e.message_id ORDER BY e.created_at DESC`),
+  addTrait: db.prepare("INSERT INTO traits (id, text, type, aspect, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)"),
+  // 之前是推断，后来用户亲口说了，就改成“亲口说的”。
+  seenAgain: db.prepare(`
+    UPDATE traits SET last_seen_at = MAX(last_seen_at, ?), type = CASE WHEN ? = 'stated' THEN 'stated' ELSE type END
+    WHERE id = ?`),
+  addEvidence: db.prepare(`
+    INSERT OR IGNORE INTO evidence (id, trait_id, message_id, quote, created_at) VALUES (?, ?, ?, ?, ?)`),
+};
+
+export function listUnextracted(idleSince: Date): Message[] {
+  return clueStatements.unextracted.all(idleSince.toISOString()) as unknown as Message[];
+}
+
+export function listTraits(): Trait[] {
+  return clueStatements.traits.all() as unknown as Trait[];
+}
+
+export function listEvidence(): Evidence[] {
+  return clueStatements.evidence.all() as unknown as Evidence[];
+}
+
+/** 保存一批线索，并把这批消息标记为已整理。 */
+export function saveClues(messages: Message[], clues: FoundClue[]): void {
+  const added = new Map<string, string>(); // 同一批里两条消息说了同一件事，只建一条线索
+  transaction(() => {
+    for (const { traitId, text, type, aspect, message, quote } of clues) {
+      // 整理期间，用户可能刚好删掉了这条消息或这条线索。
+      if (!clueStatements.messageExists.get(message.id)) continue;
+      if (traitId && !clueStatements.traitExists.get(traitId)) continue;
+      const existing = traitId ?? added.get(text);
+      const id = existing ?? randomUUID();
+      added.set(text, id);
+      if (existing) clueStatements.seenAgain.run(message.created_at, type, id);
+      else clueStatements.addTrait.run(id, text, type, aspect, new Date().toISOString(), message.created_at);
+      clueStatements.addEvidence.run(randomUUID(), id, message.id, quote, message.created_at);
+    }
+    for (const { id } of messages) clueStatements.markExtracted.run(id);
+  });
+}
+
+export function deleteTrait(id: string): void {
+  clueStatements.deleteTrait.run(id);
+}
+
+// ---------- 头脑风暴 ----------
+// 和聊天分开存：风暴里说的话是在讨论项目，不拿去整理“关于我”的线索。
+
+export interface Board {
+  id: string;
+  topic: string;
+  /** 项目现在的样子，由用户填写，可以为空。 */
+  background: string;
+  /** 项目所在的文件夹；没选过为 null。 */
+  folder: string | null;
+  /** 1 表示讨论时让 AI 了解项目文件夹里的内容。 */
+  look: number;
+  created_at: string;
+}
+
+export interface BoardMessage {
+  id: string;
+  /** 发言的模型；用户说的为 null。 */
+  model: string | null;
+  /** 这次发言分到的角度。 */
+  angle: string | null;
+  content: string;
+  complete: number;
+  /** 1 表示里面的点子已经记下来了。 */
+  recorded: number;
+  created_at: string;
+}
+
+/** 只是想法、要做、在做、做完了、不做。 */
+export const ideaStatuses = ["idea", "todo", "doing", "done", "dropped"] as const;
+export type IdeaStatus = (typeof ideaStatuses)[number];
+
+export interface Idea {
+  id: string;
+  /** 上一级点子；null 表示直接挂在主题下面的方向。 */
+  parent_id: string | null;
+  text: string;
+  note: string;
+  status: IdeaStatus;
+  /** 来自哪条发言；用户自己加的为 null。 */
+  message_id: string | null;
+}
+
+const boardStatements = {
+  list: db.prepare(`
+    SELECT b.id, b.topic,
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'running') AS running,
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'ready') AS ready,
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped') AS stopped
+    FROM boards b
+    ORDER BY COALESCE((SELECT MAX(m.created_at) FROM board_messages m WHERE m.board_id = b.id), b.created_at) DESC`),
+  get: db.prepare("SELECT * FROM boards WHERE id = ?"),
+  add: db.prepare("INSERT INTO boards (id, topic, background, created_at) VALUES (?, ?, ?, ?)"),
+  update: db.prepare("UPDATE boards SET topic = ?, background = ? WHERE id = ?"),
+  setFolder: db.prepare("UPDATE boards SET folder = ? WHERE id = ?"),
+  setLook: db.prepare("UPDATE boards SET look = ? WHERE id = ?"),
+  delete: db.prepare("DELETE FROM boards WHERE id = ?"),
+  messages: db.prepare(`
+    SELECT id, model, angle, content, complete, recorded, created_at
+    FROM board_messages WHERE board_id = ? ORDER BY rowid`),
+  addMessage: db.prepare(`
+    INSERT INTO board_messages (id, board_id, model, angle, content, complete, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+  markRecorded: db.prepare("UPDATE board_messages SET recorded = 1 WHERE id = ?"),
+  ideas: db.prepare("SELECT id, parent_id, text, note, status, message_id FROM ideas WHERE board_id = ? ORDER BY rowid"),
+  addIdea: db.prepare(`
+    INSERT INTO ideas (id, board_id, parent_id, text, note, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+  updateIdea: db.prepare("UPDATE ideas SET text = ?, note = ?, status = ? WHERE id = ? AND board_id = ?"),
+  setStatus: db.prepare("UPDATE ideas SET status = ? WHERE id = ?"),
+  deleteIdea: db.prepare("DELETE FROM ideas WHERE id = ? AND board_id = ?"),
+};
+
+/** 侧栏要显示的：每个项目后面有几个 AI 在忙、几件等用户看、几件停下了。 */
+export type BoardItem = Pick<Board, "id" | "topic"> & { running: number; ready: number; stopped: number };
+
+export function listBoards(): BoardItem[] {
+  return boardStatements.list.all() as unknown as BoardItem[];
+}
+
+export function getBoard(id: string): Board | undefined {
+  return boardStatements.get.get(id) as unknown as Board | undefined;
+}
+
+export function createBoard(topic: string, background: string): string {
+  const id = randomUUID();
+  boardStatements.add.run(id, topic, background, new Date().toISOString());
+  return id;
+}
+
+export function updateBoard(id: string, topic: string, background: string): void {
+  boardStatements.update.run(topic, background, id);
+}
+
+/** 删除一场头脑风暴，连同发言和点子。 */
+export function deleteBoard(id: string): void {
+  boardStatements.delete.run(id);
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+}
+
+export function setBoardFolder(id: string, folder: string): void {
+  boardStatements.setFolder.run(folder, id);
+}
+
+export function setBoardLook(id: string, on: boolean): void {
+  boardStatements.setLook.run(on ? 1 : 0, id);
+}
+
+export function listBoardMessages(boardId: string): BoardMessage[] {
+  return boardStatements.messages.all(boardId) as unknown as BoardMessage[];
+}
+
+export function addBoardMessage(
+  boardId: string, content: string, model: string | null = null, angle: string | null = null, complete = true,
+): void {
+  boardStatements.addMessage.run(randomUUID(), boardId, model, angle, content, complete ? 1 : 0, new Date().toISOString());
+}
+
+export function listIdeas(boardId: string): Idea[] {
+  return boardStatements.ideas.all(boardId) as unknown as Idea[];
+}
+
+export function addIdea(boardId: string, idea: Pick<Idea, "parent_id" | "text" | "note" | "message_id">): string {
+  const id = randomUUID();
+  const { parent_id, text, note, message_id } = idea;
+  boardStatements.addIdea.run(id, boardId, parent_id, text, note, message_id, new Date().toISOString());
+  return id;
+}
+
+export function updateIdea(boardId: string, { id, text, note, status }: Pick<Idea, "id" | "text" | "note" | "status">): void {
+  boardStatements.updateIdea.run(text, note, status, id, boardId);
+}
+
+/** 删除一条点子，下级点子也一起删。 */
+export function deleteIdea(boardId: string, id: string): void {
+  boardStatements.deleteIdea.run(id, boardId);
+}
+
+export function setIdeaStatus(id: string, status: IdeaStatus): void {
+  boardStatements.setStatus.run(status, id);
+}
+
+export function markRecorded(messageId: string): void {
+  boardStatements.markRecorded.run(messageId);
+}
+
+// ---------- 让 AI 动手 ----------
+
+export interface Job {
+  id: string;
+  board_id: string;
+  /** 来自哪条点子；点子被删掉后为 null。 */
+  idea_id: string | null;
+  title: string;
+  note: string;
+  model: string;
+  effort: string;
+  folder: string;
+  /** 正在做、做完等用户看、中途停下、已经采用。 */
+  status: "running" | "ready" | "stopped" | "applied";
+  /** 每次交代的话和它做完后的总结。有 merge 的那次，是在处理和项目撞车的地方。 */
+  turns: { request: string; summary: string; merge?: Clash[] }[];
+  changes: Change[];
+  /** 停下的原因，对应 strings 里的 errors；用户自己停的为 null。 */
+  error: string | null;
+  /** 和项目后来的改动碰到一起的文件。还没采用时，是合不上的；已采用时，是自动合好的。 */
+  overlap: string[];
+}
+
+const jobStatements = {
+  list: db.prepare("SELECT * FROM jobs WHERE board_id = ? ORDER BY rowid DESC"),
+  get: db.prepare("SELECT * FROM jobs WHERE id = ?"),
+  add: db.prepare(`
+    INSERT INTO jobs (id, board_id, idea_id, title, note, model, effort, folder, status, turns, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`),
+  save: db.prepare("UPDATE jobs SET status = ?, turns = ?, changes = ?, error = ?, overlap = ? WHERE id = ?"),
+  ofIdea: db.prepare("SELECT 1 FROM jobs WHERE idea_id = ? AND status <> 'applied' LIMIT 1"),
+  others: db.prepare("SELECT title FROM jobs WHERE folder = ? AND id <> ? AND status IN ('running', 'ready') ORDER BY rowid"),
+  applied: db.prepare("SELECT id FROM jobs WHERE folder = ? AND status = 'applied'"),
+  ids: db.prepare("SELECT id FROM jobs"),
+  delete: db.prepare("DELETE FROM jobs WHERE id = ?"),
+  interrupted: db.prepare("UPDATE jobs SET status = 'stopped', error = 'interrupted' WHERE status = 'running'"),
+};
+
+const toJob = (row: any): Job =>
+  ({ ...row, turns: JSON.parse(row.turns), changes: JSON.parse(row.changes), overlap: JSON.parse(row.overlap) });
+
+export const listJobs = (boardId: string): Job[] => jobStatements.list.all(boardId).map(toJob);
+
+export function getJob(id: string): Job | undefined {
+  const row = jobStatements.get.get(id);
+  return row && toJob(row);
+}
+
+/** 这条点子是不是已经交给 AI、还没处理完。 */
+export const isIdeaTaken = (ideaId: string) => jobStatements.ofIdea.get(ideaId) !== undefined;
+
+/** 同一个项目里，别的 AI 正在做、或者做完了还没采用的事。 */
+export const listOtherWork = (folder: string, id: string) => jobStatements.others.all(folder, id).map((row) => String(row.title));
+
+/** 这个项目里已经采用、还没收起的任务。 */
+export const listAppliedJobs = (folder: string) => jobStatements.applied.all(folder).map((row) => String(row.id));
+export const listJobIds = () => jobStatements.ids.all().map((row) => String(row.id));
+
+export function addJob(job: Pick<Job, "board_id" | "idea_id" | "title" | "note" | "model" | "effort" | "folder" | "turns">): string {
+  const id = randomUUID();
+  const { board_id, idea_id, title, note, model, effort, folder, turns } = job;
+  jobStatements.add.run(id, board_id, idea_id, title, note, model, effort, folder, JSON.stringify(turns), new Date().toISOString());
+  return id;
+}
+
+export function saveJob(job: Pick<Job, "id" | "status" | "turns" | "changes" | "error" | "overlap">): void {
+  const { id, status, turns, changes, error, overlap } = job;
+  jobStatements.save.run(status, JSON.stringify(turns), JSON.stringify(changes), error, JSON.stringify(overlap), id);
+}
+
+export function deleteJob(id: string): void {
+  jobStatements.delete.run(id);
+}
+
+/** app 上次退出时还在做的任务，标成中断。 */
+export function markInterrupted(): void {
+  jobStatements.interrupted.run();
+}
+
+// ---------- 干活时遇到的问题 ----------
+
+export interface Problem {
+  id: string;
+  /** 哪件事报告的；那件事收起后为 null，名字还留在 source 里。 */
+  job_id: string | null;
+  /** 正在处理它的那件事。 */
+  handler_id: string | null;
+  source: string;
+  model: string;
+  /** 做不下去、要用户决定、发现了别的毛病。 */
+  kind: "stuck" | "decide" | "found";
+  title: string;
+  detail: string;
+  /** 还没处理、派了 AI 在处理、处理好了、不用管。 */
+  status: "open" | "doing" | "done" | "dropped";
+  created_at: string;
+}
+
+const problemStatements = {
+  list: db.prepare(`
+    SELECT id, job_id, handler_id, source, model, kind, title, detail, status, created_at
+    FROM problems WHERE board_id = ? ORDER BY rowid`),
+  add: db.prepare(`
+    INSERT INTO problems (id, board_id, job_id, source, model, kind, title, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+  set: db.prepare("UPDATE problems SET status = ?, handler_id = ? WHERE id = ?"),
+  setHandled: db.prepare("UPDATE problems SET status = ? WHERE handler_id = ? AND status <> 'dropped'"),
+  // 那次的成果不要了，它提的“做不下去”“要你决定”也就不用管了；它发现的别的毛病还在。
+  dropWithJob: db.prepare("UPDATE problems SET status = 'dropped' WHERE job_id = ? AND kind <> 'found' AND status = 'open'"),
+};
+
+export const listProblems = (boardId: string) => problemStatements.list.all(boardId) as unknown as Problem[];
+
+export function addProblem(job: Job, { kind, title, detail }: Pick<Problem, "kind" | "title" | "detail">): void {
+  problemStatements.add.run(randomUUID(), job.board_id, job.id, job.title, job.model, kind, title, detail, new Date().toISOString());
+}
+
+export function setProblem(id: string, status: Problem["status"], handlerId: string | null): void {
+  problemStatements.set.run(status, handlerId, id);
+}
+
+/** 一件事的进展变了，它在处理的问题跟着变。 */
+export function setHandledProblems(jobId: string, status: Problem["status"]): void {
+  problemStatements.setHandled.run(status, jobId);
+}
+
+export function dropProblemsOf(jobId: string): void {
+  problemStatements.dropWithJob.run(jobId);
+}
+
+// ---------- 项目：概况和历史版本 ----------
+// 按文件夹存，几场头脑风暴选了同一个文件夹时共用。
+
+/** AI 看过项目后写的概况。 */
+export interface Overview {
+  text: string;
+  /** 当时项目内容的编号，和现在的一样就不用重新看。 */
+  tree: string;
+  created_at: string;
+}
+
+export interface Version {
+  id: string;
+  folder: string;
+  /** 项目内容在 git 仓库里的编号。 */
+  tree: string;
+  /** 第一次采用之前、用户自己改过、采用、撤销、退回。 */
+  kind: "start" | "own" | "apply" | "undo" | "restore";
+  /** 采用和撤销时是那件事的名字，退回时是目标版本的时间。 */
+  title: string;
+  created_at: string;
+}
+
+const projectStatements = {
+  inUse: db.prepare("SELECT 1 FROM boards WHERE folder = ? LIMIT 1"),
+  overview: db.prepare("SELECT text, tree, created_at FROM overviews WHERE folder = ?"),
+  saveOverview: db.prepare("INSERT OR REPLACE INTO overviews (folder, text, tree, created_at) VALUES (?, ?, ?, ?)"),
+  deleteOverview: db.prepare("DELETE FROM overviews WHERE folder = ?"),
+  versions: db.prepare("SELECT * FROM versions WHERE folder = ? ORDER BY rowid DESC"),
+  version: db.prepare("SELECT * FROM versions WHERE id = ?"),
+  addVersion: db.prepare("INSERT INTO versions (id, folder, tree, kind, title, created_at) VALUES (?, ?, ?, ?, ?, ?)"),
+  deleteVersions: db.prepare("DELETE FROM versions WHERE folder = ?"),
+};
+
+/** 还有没有头脑风暴在用这个文件夹。 */
+export const folderInUse = (folder: string) => projectStatements.inUse.get(folder) !== undefined;
+
+export const getOverview = (folder: string) => projectStatements.overview.get(folder) as unknown as Overview | undefined;
+
+export function saveOverview(folder: string, text: string, tree: string): void {
+  projectStatements.saveOverview.run(folder, text, tree, new Date().toISOString());
+}
+
+export function deleteOverview(folder: string): void {
+  projectStatements.deleteOverview.run(folder);
+}
+
+/** 从新到旧。 */
+export const listVersions = (folder: string) => projectStatements.versions.all(folder) as unknown as Version[];
+export const getVersion = (id: string) => projectStatements.version.get(id) as unknown as Version | undefined;
+
+export function addVersion(folder: string, tree: string, kind: Version["kind"], title: string): void {
+  projectStatements.addVersion.run(randomUUID(), folder, tree, kind, title, new Date().toISOString());
+}
+
+/** 忘掉一个文件夹的概况和版本记录。 */
+export function forgetFolder(folder: string): void {
+  deleteOverview(folder);
+  projectStatements.deleteVersions.run(folder);
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+}
