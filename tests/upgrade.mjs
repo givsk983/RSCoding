@@ -85,5 +85,5 @@ async function upgrade(file, port) {
   await app.stop();
 }
 
-await Promise.all(readdirSync(old).sort().map((file, i) => upgrade(file, 4461 + i)));
+await Promise.all(readdirSync(old).filter((file) => file.endsWith(".sql")).sort().map((file, i) => upgrade(file, 4461 + i)));
 end();

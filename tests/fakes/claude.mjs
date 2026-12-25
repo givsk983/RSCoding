@@ -45,6 +45,11 @@ else if(input.messages){
   const last=input.messages.at(-1),k=input.ideas.length,has=input.ideas.find(i=>i.text==="点子记录");
   const user=input.messages.find(m=>m.speaker==="用户");
   if(input.topic.includes("坏输出")){await say("抱歉我不会")}
+  // 检查脚本可以在主题说明里写好这次要返回什么：k(名字) 是点子的编号，me 和 ai 是用户、AI 那条发言的 n
+  else if(input.background.startsWith("整理:")){
+   fs.appendFileSync(process.env.HOME+"/records.jsonl",JSON.stringify(input)+"\n");
+   const k=t=>input.ideas.find(i=>i.text===t)?.id,at=f=>input.messages.find(f)?.n;
+   await say(JSON.stringify(new Function("k","me","ai","return "+input.background.slice(3))(k,at(m=>m.speaker==="用户"),at(m=>m.speaker!=="用户"))))}
   else await say("好的：\n```json\n"+JSON.stringify({new_ideas:has?[{id:"b1",parent:has.id,text:"语音速记 "+k,note:"走路时说一句就记下来",n:1},{id:"b2",parent:null,text:"点子记录",note:"重复的",n:1},{id:"b3",parent:"b2",text:"挂在重复项下面 "+k,note:"",n:1}]:[
    {id:"a1",parent:null,text:"点子记录",note:"",n:1},{id:"a2",parent:"a1",text:"自动合并重复点子",note:"两个人说的是同一件事时只留一条",n:1},{id:"a3",parent:"a2",text:"合并前让用户看一眼",note:"",n:1},
    {id:"a4",parent:null,text:"和别人一起用",note:"",n:2},{id:"a5",parent:"a4",text:"把导图发给朋友",note:"生成一张长图",n:2},{id:"a6",parent:"zzz",text:"上级不存在",note:"",n:99},{text:""},null],

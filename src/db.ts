@@ -7,7 +7,7 @@ import { dataDir } from "./paths.ts";
 import type { Change, Clash } from "./workspace.ts";
 
 /** 数据库现在是第几版。下面每加一段升级，这里就加一，并在 tests/old/ 里补一份升级前的数据。 */
-const LATEST = 7;
+const LATEST = 8;
 
 const file = join(dataDir, "jianshi.db");
 const isNew = !existsSync(file);
@@ -201,6 +201,29 @@ if (version < 7) { // 能选思考强度：强度从 Gemini 的型号名字里�
     UPDATE board_messages SET model = 'gemini-4-hydrogen' WHERE model = 'gemini-4-hydrogen-medium';
     UPDATE settings SET value = 'gemini-helium' WHERE key = 'extractor' AND value = 'gemini-helium-low';
     PRAGMA user_version = 7;
+    COMMIT;
+  `);
+}
+
+if (version < 8) { // 讨论时更正已有的点子：每处更正记下前后的样子，能改回去
+  db.exec(`
+    BEGIN;
+    ALTER TABLE ideas ADD COLUMN merged_into TEXT REFERENCES ideas(id) ON DELETE CASCADE;
+    CREATE INDEX ideas_by_merged ON ideas (merged_into);
+    CREATE TABLE idea_edits (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      idea_id TEXT NOT NULL REFERENCES ideas(id) ON DELETE CASCADE,
+      message_id TEXT NOT NULL REFERENCES board_messages(id) ON DELETE CASCADE,
+      before TEXT NOT NULL,
+      after TEXT NOT NULL,
+      undone INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX idea_edits_by_board ON idea_edits (board_id);
+    CREATE INDEX idea_edits_by_idea ON idea_edits (idea_id);
+    CREATE INDEX idea_edits_by_message ON idea_edits (message_id);
+    PRAGMA user_version = 8;
     COMMIT;
   `);
 }
@@ -481,6 +504,28 @@ export interface Idea {
   message_id: string | null;
 }
 
+/** 一条点子里，讨论时能更正的部分。 */
+export interface IdeaShape {
+  text: string;
+  note: string;
+  parent_id: string | null;
+  /** 并进了哪一条；并进去之后就不再单独显示。 */
+  merged_into: string | null;
+}
+
+/** 讨论时对一条点子的一处更正。 */
+export interface IdeaEdit {
+  id: string;
+  idea_id: string;
+  /** 照哪条发言改的。 */
+  message_id: string;
+  before: IdeaShape;
+  /** 合并时，moved 是跟着挪过去的下级，raised 是那一条因此变成的状态。 */
+  after: IdeaShape & { moved?: string[]; raised?: IdeaStatus };
+  /** 1 表示用户已经改回去了。 */
+  undone: number;
+}
+
 const boardStatements = {
   list: db.prepare(`
     SELECT b.id, b.topic,
@@ -501,7 +546,7 @@ const boardStatements = {
   addMessage: db.prepare(`
     INSERT INTO board_messages (id, board_id, model, angle, content, complete, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
   markRecorded: db.prepare("UPDATE board_messages SET recorded = 1 WHERE id = ?"),
-  ideas: db.prepare("SELECT id, parent_id, text, note, status, message_id FROM ideas WHERE board_id = ? ORDER BY rowid"),
+  ideas: db.prepare("SELECT id, parent_id, text, note, status, message_id FROM ideas WHERE board_id = ? AND merged_into IS NULL ORDER BY rowid"),
   addIdea: db.prepare(`
     INSERT INTO ideas (id, board_id, parent_id, text, note, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
   updateIdea: db.prepare("UPDATE ideas SET text = ?, note = ?, status = ? WHERE id = ? AND board_id = ?"),
@@ -567,6 +612,39 @@ export function addIdea(boardId: string, idea: Pick<Idea, "parent_id" | "text" |
 
 export function updateIdea(boardId: string, { id, text, note, status }: Pick<Idea, "id" | "text" | "note" | "status">): void {
   boardStatements.updateIdea.run(text, note, status, id, boardId);
+}
+
+// 讨论时的更正。并进别处的点子不删，只是藏起来（merged_into），这样才能改回去；那一条被删掉时，它跟着一起删。
+
+const editStatements = {
+  shape: db.prepare("SELECT text, note, parent_id, merged_into FROM ideas WHERE id = ? AND board_id = ?"),
+  reshape: db.prepare("UPDATE ideas SET text = ?, note = ?, parent_id = ?, merged_into = ? WHERE id = ?"),
+  move: db.prepare("UPDATE ideas SET parent_id = ? WHERE id = ?"),
+  add: db.prepare("INSERT INTO idea_edits (id, board_id, idea_id, message_id, before, after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+  list: db.prepare("SELECT id, idea_id, message_id, before, after, undone FROM idea_edits WHERE board_id = ? ORDER BY rowid"),
+  undone: db.prepare("UPDATE idea_edits SET undone = 1 WHERE id = ?"),
+};
+
+export const ideaShape = (boardId: string, id: string) => editStatements.shape.get(id, boardId) as unknown as IdeaShape | undefined;
+
+export function reshapeIdea(id: string, { text, note, parent_id, merged_into }: IdeaShape): void {
+  editStatements.reshape.run(text, note, parent_id, merged_into, id);
+}
+
+export function moveIdea(id: string, parentId: string | null): void {
+  editStatements.move.run(parentId, id);
+}
+
+export function addIdeaEdit(boardId: string, { idea_id, message_id, before, after }: Omit<IdeaEdit, "id" | "undone">): void {
+  editStatements.add.run(randomUUID(), boardId, idea_id, message_id, JSON.stringify(before), JSON.stringify(after), new Date().toISOString());
+}
+
+export const listIdeaEdits = (boardId: string): IdeaEdit[] => editStatements.list.all(boardId).map((row: any) => (
+  { ...row, before: JSON.parse(row.before), after: JSON.parse(row.after) }
+));
+
+export function markEditUndone(id: string): void {
+  editStatements.undone.run(id);
 }
 
 /** 删除一条点子，下级点子也一起删。 */

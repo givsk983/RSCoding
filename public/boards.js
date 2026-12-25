@@ -469,10 +469,37 @@ function problemNode(problem) {
   return node;
 }
 
+/** 一处更正，用一两句话说清楚改了什么。 */
+function editText({ before, after }) {
+  const name = (id) => data.ideas.find((idea) => idea.id === id)?.text ?? s.edits.gone;
+  if (after.merged_into) return s.edits.merged(before.text, name(after.merged_into));
+  return [
+    before.text !== after.text && s.edits.text(before.text, after.text),
+    before.parent_id !== after.parent_id && s.edits.moved(after.text, name(after.parent_id)),
+    before.note !== after.note && s.edits.note(after.text, after.note),
+  ].filter(Boolean).join("；");
+}
+
+/** 照这句话更正了哪些待办，放在这句话下面。 */
+function editsNode(messageId) {
+  const mine = data.edits.filter((edit) => edit.message_id === messageId);
+  if (!mine.length) return [];
+  const node = el("div", "edits");
+  node.append(el("div", "edits-title", s.edits.title));
+  for (const edit of mine) {
+    const row = el("div", edit.undone ? "edit is-undone" : "edit");
+    row.append(el("span", "", editText(edit)));
+    if (edit.undone) row.append(el("span", "edit-state", s.edits.undone));
+    else if (edit.can_undo) row.append(button(s.edits.undo, () => quickChange(`edits/${edit.id}/undo`, {}), "link"));
+    node.append(row);
+  }
+  return [node];
+}
+
 function renderMessages() {
   // 发言和后面报告的问题，按时间排在一起。
   const items = [...data.messages, ...data.problems].sort((a, b) => (a.created_at < b.created_at ? -1 : Number(a.created_at > b.created_at)));
-  const shown = items.map((message) => {
+  const shown = items.flatMap((message) => {
     if ("source" in message) return problemNode(message);
     if (!ui.nodes.has(message.id)) {
       const { node, body } = speech(message);
@@ -481,7 +508,7 @@ function renderMessages() {
       if (!message.complete) node.append(el("div", "foot", t.stopped));
       ui.nodes.set(message.id, node);
     }
-    return ui.nodes.get(message.id);
+    return [ui.nodes.get(message.id), ...editsNode(message.id)];
   });
 
   ui.live = null;

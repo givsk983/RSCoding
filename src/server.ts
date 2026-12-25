@@ -12,6 +12,7 @@ import {
   getConversation, getImage, getJob, type IdeaStatus, ideaStatuses, listBoards, listConversations, listIdeas, listImages, listMessages,
   listProblems, setBoardFolder, setBoardLook, startBackups, updateBoard, updateIdea,
 } from "./db.ts";
+import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
 import { actOnJob, goBack, handleProblem, jobDiff, markProblem, MAX_RUNNING, recoverJobs, startJob, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
@@ -305,6 +306,8 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, path: str
     if (folder) deleteOverview(folder);
   } else if (action === "problems") {
     handleProblems(id, ideaId, ideaAction, body);
+  } else if (action === "edits" && ideaId && ideaAction === "undo") {
+    undoEdit(id, ideaId);
   } else if (action === "ideas") {
     const ideas = listIdeas(id);
     if (ideaId && !ideas.some((idea) => idea.id === ideaId)) throw new HttpError(404, "idea_not_found");
