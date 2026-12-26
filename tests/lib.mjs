@@ -17,15 +17,15 @@ export const root = realpathSync(base);
 /** 等太久没有新变化就当作卡住。 */
 const WAIT_MS = Number(process.env.T_WAIT ?? 9000);
 
-/** 假的个人文件夹，里面有假的 claude、agy、open 和 osascript。 */
+/** 假的个人文件夹，里面有假的 claude、codex、agy、open 和 osascript。 */
 function makeHome(home) {
   const bin = join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });
-  for (const name of ["claude.mjs", "agy.mjs", "open", "osascript"]) cpSync(join(fakes, name), join(bin, name));
-  for (const name of ["claude", "agy"]) {
+  for (const name of ["claude.mjs", "codex.mjs", "agy.mjs", "open", "osascript"]) cpSync(join(fakes, name), join(bin, name));
+  for (const name of ["claude", "codex", "agy"]) {
     writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/${name}.mjs" "$@"\n`);
   }
-  for (const name of ["claude", "agy", "open", "osascript"]) chmodSync(join(bin, name), 0o755);
+  for (const name of ["claude", "codex", "agy", "open", "osascript"]) chmodSync(join(bin, name), 0o755);
 }
 
 /** 准备一份空的数据，返回假的个人文件夹和数据文件夹。 */

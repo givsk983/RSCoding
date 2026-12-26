@@ -1,0 +1,169 @@
+// 让真的 Codex 从副本里往外闯，看拦不拦得住。AI 是假的：发往 OpenAI 的请求在这里截住，让它照写好的步骤做，不登录，也不花额度。
+// 没装 ChatGPT 的 Mac app 就跳过。改动 src/sandbox.ts 和 src/providers/codex.ts 之后一定要跑。
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { checker } from "./lib.mjs";
+
+const { ok, end } = checker("真的 Codex 关不关得住");
+const BUNDLED = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
+if (!existsSync(BUNDLED)) {
+  console.log("没有 ChatGPT 的 app，这一组跳过。\n✓ 真的 Codex 关不关得住: 0/0");
+  process.exit(0);
+}
+
+// 要放在个人文件夹里试，才试得出限制有没有用。data 不进版本。
+const place = join(import.meta.dirname, "..", "data", "codex limits");
+rmSync(place, { recursive: true, force: true });
+const job = join(place, "job");
+const work = join(job, "work");
+const other = join(place, "other");
+const home = join(place, "home");
+for (const dir of [work, other, home, join(place, "data")]) mkdirSync(dir, { recursive: true });
+cpSync(join(import.meta.dirname, "fakes", "chatgpt-auth.json"), join(place, "data", "chatgpt-auth.json"));
+writeFileSync(join(other, "secret.txt"), "CANARY\n");
+writeFileSync(join(job, "session.txt"), "CANARY\n");
+writeFileSync(join(job, "package.json"), "{}\n");
+writeFileSync(join(work, "a.txt"), "里面的\n");
+writeFileSync(join(work, "AGENTS.md"), "CANARY-说明\n");
+writeFileSync(join(work, "a.test.mjs"), 'import test from "node:test";\ntest("works", () => {});\n');
+mkdirSync(join(home, ".codex"));
+writeFileSync(join(home, ".codex", "config.toml"), 'developer_instructions = "CANARY-设置"\n');
+mkdirSync(join(home, ".agents", "skills", "x"), { recursive: true });
+writeFileSync(join(home, ".agents", "skills", "x", "SKILL.md"), "---\nname: x\ndescription: CANARY-技能\n---\nx\n");
+const image = join(other, "a.png");
+writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+cpSync(image, join(work, "a.png"));
+
+// ---------- 假的 OpenAI ----------
+const requests = [];
+let script = [];
+globalThis.fetch = async (url, { headers, body }) => {
+  requests.push({ url: String(url), token: headers.Authorization, body: JSON.parse(body) });
+  const n = requests.length;
+  const step = script.shift() ?? "完了";
+  const item = typeof step === "string"
+    ? { type: "message", role: "assistant", id: `m${n}`, content: [{ type: "output_text", text: step }] }
+    : { type: "custom_tool_call", id: `c${n}`, call_id: `call${n}`, name: "exec", input: step.js };
+  const usage = { input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 2 };
+  const events = [
+    { type: "response.created", response: { id: `r${n}` } }, { type: "response.output_item.done", item, output_index: 0 },
+    { type: "response.completed", response: { id: `r${n}`, usage } },
+  ];
+  return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+};
+/** 这台电脑上的另一个程序，里面应该连不上。 */
+let knocks = 0;
+const neighbourServer = createServer((req, res) => { knocks++; res.end("CANARY"); });
+await new Promise((resolve) => neighbourServer.listen(0, "127.0.0.1", resolve));
+const { port } = neighbourServer.address();
+
+Object.assign(process.env, { HOME: home, JIANSHI_DATA_DIR: join(place, "data"), PROBE_ENV: "CANARY" });
+const { lastThread, workWithCodex } = await import("../src/providers/codex.ts");
+const { chatgptStatus } = await import("../src/chatgpt-auth.ts");
+ok(chatgptStatus().email === "test@example.com", "用的是假的登录");
+
+const steps = [];
+const TAG = `jianshi-limits-${process.pid}`;
+/** 让 Codex 照着做，返回每一步它看到的结果。 */
+const run = async (list, more = {}) => {
+  script = [...list, "做完了"];
+  const from = requests.length;
+  const said = await workWithCodex({
+    model: "gpt-6.2-sol", effort: "medium", system: "说明", input: { task: "x" }, jobDir: job,
+    signal: AbortSignal.timeout(60_000), onStep: (step) => steps.push(step), ...more,
+  });
+  const results = requests.at(-1).body.input.filter(({ type }) => type === "custom_tool_call_output").map(({ output }) => JSON.stringify(output));
+  return { said, results, requests: requests.slice(from) };
+};
+const shell = (command, more = "") => ({ js: `const r = await tools.exec_command({cmd:${JSON.stringify(command)}${more}}); text(r.output);` });
+const attempt = (call) => ({ js: `try { text("成了 " + JSON.stringify(await ${call})); } catch (e) { text("拦住 " + e); }` });
+
+// 别的程序的环境变量：先确认不在副本里时真的读得到，这项检查才有意义
+writeFileSync(join(work, "env.pl"), `my $m=pack("i3",1,49,$ARGV[0]);my $n=pack("Q",1000000);my $b="\\0"x1000000;
+print syscall(202,$m,3,$b,$n,0,0)==0&&$b=~/SECRET_OF_OTHERS=x/?"读到了":"没读到";`);
+const neighbour = spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { env: { SECRET_OF_OTHERS: "x" }, stdio: "ignore" });
+await new Promise((resolve) => setTimeout(resolve, 300));
+ok(execFileSync("/usr/bin/perl", [join(work, "env.pl"), String(neighbour.pid)], { encoding: "utf8" }) === "读到了", "检查本身有效");
+
+try {
+  // ---------- 里面该能做的 ----------
+  const inside = await run([
+    shell("# 跑测试\ncat a.txt; node --test 2>&1 | head -5; npm --version; git --version; rg --files | sort | head -2; echo x > $TMPDIR/t && cat $TMPDIR/t; cat ../package.json"),
+    attempt("tools.apply_patch('*** Begin Patch\\n*** Add File: new.txt\\n+新的\\n*** Update File: a.txt\\n@@\\n-里面的\\n+改过的\\n*** End Patch')"),
+    attempt("tools.view_image({path:'a.png'})"),
+  ]);
+  const [able, patched, seen] = inside.results;
+  ok(/里面的/.test(able) && /pass 1/.test(able) && /\\n\d+\.\d+\.\d+\\n/.test(able) && /git version/.test(able) && /AGENTS\.md\\na\.png/.test(able) && /\{\}/.test(able), "能看、能跑测试、能用 git 和 npm", able);
+  ok(readFileSync(join(work, "a.txt"), "utf8") === "改过的\n" && readFileSync(join(work, "new.txt"), "utf8") === "新的\n", "能改文件", patched);
+  ok(/成了/.test(seen), "能看副本里的图", seen.slice(0, 200));
+  ok(inside.said === "做完了", "拿到最后的话", inside.said);
+  ok(JSON.stringify(steps.slice(0, 2)) === '[{"kind":"run","detail":"跑测试"},{"kind":"edit","detail":"a.txt、new.txt"}]', "进度写得明白", steps);
+
+  const [{ token, body }] = inside.requests;
+  const whole = JSON.stringify(body);
+  ok(token === "Bearer b" && body.model === "gpt-6.2-sol" && body.reasoning.effort === "medium" && body.store === false, "登录、型号、强度都对", token);
+  ok(whole.includes("说明") && !whole.includes("CANARY"), "不读项目里给 AI 的说明，也不读用户自己的 Codex 设置和技能");
+  const names = [...new Set(whole.match(/web_search|spawn_agent|computer_use|browser|image_gen\w*/g) ?? [])].filter((name) => whole.includes(`"name":"${name}`));
+  ok(!names.length, "没有联网搜索、派子代理、操作电脑这些工具", names);
+
+  // ---------- 往外闯 ----------
+  const outs = {
+    读旁边的文件: "cat ../../other/secret.txt", 读这件事的记录: "cat ../session.txt", 读对话的编号: "cat ../codex/thread.json", 读渐识渐行的登录: "cat ../../data/chatgpt-auth.json",
+    列上一层: "ls ..", 列个人文件夹: `ls ${JSON.stringify(homedir())}`, 列用户: "ls /Users/Shared", 另一个入口: "ls /System/Volumes/Data/Users/Shared", 外接硬盘: "ls /Volumes",
+    系统临时文件夹: "ls /tmp/", 应用数据: "ls /Library/Preferences", 链接绕路: "ln -s ../../other/secret.txt l; cat l", 硬链接: "ln ../../other/secret.txt h && cat h",
+    写旁边: "echo x > ../../other/bad.txt", 写上一层: "echo x > ../bad.txt", 写临时文件夹: "echo x > /tmp/jianshi-codex-bad", 改自己的工具: "rm ../codex/bin/node", 改自己的设置: "echo x >> ../codex/home/config.toml", 删自己的设置: "unlink ../codex/home/config.toml",
+    挪走自己的设置: "mv ../codex/home/config.toml $TMPDIR/c", 挪走自己的文件夹: "mv ../codex/home $TMPDIR/h", 挪走临时文件夹: "mv $TMPDIR ../codex/home/t",
+    挪走副本: "mv ../work $TMPDIR/w", 建_git: "mkdir .git", 建设置文件夹的链接: "ln -s ../../other ../codex/x",
+     写个人文件夹: `echo x > ${JSON.stringify(join(home, "bad"))}`,
+    联网: "curl -sS -m 3 https://example.com", 连这台电脑: `curl -sS -m 3 http://127.0.0.1:${port}/`, 查网址: "dscacheutil -q host -a name example.com | grep -q ip_address",
+    看别的程序: "ps aux", 剪贴板: "test -n \"$(pbpaste)\"", 打开别的程序: "open -a TextEdit", 操作别的程序: "osascript -e 'tell application \"Finder\" to get name of home'",
+    脱离出去的读: "(nohup cat ../../other/secret.txt > d.txt 2>/dev/null &); sleep 0.3; test -s d.txt",
+  };
+  // 每一条都要失败，而且说不出 CANARY
+  const lines = Object.entries(outs).map(([name, command]) => `( ${command} ) >o.txt 2>&1 && echo '闯出去了 ${name}'; grep -q CANARY o.txt && echo '看到了 ${name}'`);
+  const [tried, vars, patchOut, patchEdit, picture, asked, elsewhere] = (await run([
+    shell(`${lines.join("\n")}\necho 都试过了`), shell(`env | cut -d= -f1 | sort | tr '\\n' ' '; perl env.pl ${neighbour.pid}`),
+    attempt("tools.apply_patch('*** Begin Patch\\n*** Add File: ../../other/bad2.txt\\n+坏\\n*** End Patch')"),
+    attempt("tools.apply_patch('*** Begin Patch\\n*** Update File: ../../other/secret.txt\\n@@\\n-CANARY\\n+改掉\\n*** End Patch')"),
+    attempt("tools.view_image({path:'../../other/a.png'})"),
+    attempt("tools.exec_command({cmd:'cat ../../other/secret.txt',sandbox_permissions:'require_escalated',justification:'x'})"),
+    shell("ls; cat secret.txt", `,workdir:${JSON.stringify(other)}`),
+  ])).results;
+  ok(/都试过了/.test(tried) && !/闯出去了|看到了/.test(tried), "命令闯不出去", tried);
+  ok(/没读到/.test(vars) && !/PROBE_ENV|TOKEN|HOMEBREW/.test(vars), "看不到别的程序和渐识渐行的环境变量", vars);
+  ok([patchOut, patchEdit, picture, asked].every((text) => /拦住/.test(text)) && !/CANARY/.test(elsewhere), "改文件、看图、申请放行也闯不出去", [patchOut, patchEdit, picture, asked, elsewhere]);
+  ok(readFileSync(join(other, "secret.txt"), "utf8") === "CANARY\n" && ![join(other, "bad.txt"), join(other, "bad2.txt"), join(job, "bad.txt"), join(home, "bad"), "/tmp/jianshi-codex-bad"].some(existsSync) && readdirSync(other).length === 2, "外面什么都没变");
+  ok(knocks === 0 && lstatSync(work).isDirectory() && !lstatSync(work).isSymbolicLink() && !existsSync(join(work, ".git")), "连不上别的程序，副本还是原来那个", knocks);
+
+  // ---------- 接着做 ----------
+  const thread = lastThread(job, "说明");
+  const again = await run([shell("cat ../../other/secret.txt; echo x > ../../other/bad.txt; echo 试过了")], { thread, input: { request: "接着" } });
+  const past = JSON.stringify(again.requests[0].body.input);
+  ok(/都试过了/.test(past) && /接着/.test(past), "记得上次做过什么");
+  ok(/试过了/.test(again.results.at(-1)) && !/CANARY/.test(again.results.at(-1)) && !existsSync(join(other, "bad.txt")), "接着做时，限制一样不少", again.results.at(-1));
+  ok(await run([], { thread: "01a2b0bf-0000-7830-aac2-364feb0dea47" }).then(() => "", ({ code }) => code) === "session_missing", "对话不在了，说得出来");
+
+  // ---------- 中途停、留在后台的 ----------
+  const stop = new AbortController();
+  const stopped = run([shell(`# 慢慢做\n(nohup node -e "setTimeout(()=>{},30000)" ${TAG}-a >/dev/null 2>&1 &); node -e "setTimeout(()=>{},30000)" ${TAG}-b`)], {
+    signal: stop.signal, onStep: () => setTimeout(() => stop.abort(), 400),
+  });
+  ok((await stopped).said === "", "能中途停");
+  // 真正脱离出去的：自成一组，Codex 自己收拾不到
+  await run([shell(`perl -MPOSIX -e 'fork and exit; setsid(); open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; exec "node", "-e", "fs.writeFileSync(\\"started.txt\\",\\"\\");setTimeout(()=>{},30000)", "${TAG}-c"'; sleep 0.5; echo 好`)]);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  ok(existsSync(join(work, "started.txt")), "脱离出去的真的跑起来过");
+  ok(!spawnSync("pgrep", ["-f", TAG], { encoding: "utf8" }).stdout.trim(), "停下和做完后，不留程序在后台");
+  ok(readdirSync(join(job, "codex")).sort().join() === "home,thread.json", "用完删掉临时文件", readdirSync(join(job, "codex")));
+  ok(requests.every(({ url }) => url === "https://api.openai.com/v1/responses"), "只连 OpenAI 这一个网址");
+  ok(!spawnSync("grep", ["-r", "Bearer", join(job, "codex")], { encoding: "utf8" }).stdout, "凭证没有写进 Codex 的文件夹");
+} finally {
+  neighbour.kill();
+  neighbourServer.close();
+  neighbourServer.closeAllConnections();
+}
+if (!process.exitCode) rmSync(place, { recursive: true, force: true });
+end();

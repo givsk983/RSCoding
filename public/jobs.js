@@ -33,14 +33,21 @@ export function chosenWorker({ workers }) {
   return { model: model.id, effort: effortFor(model, "work") };
 }
 
-export function workerPicker(context) {
-  const { nodes } = modelPicker({
-    models: context.workers, place: "work", id: chosenWorker(context).model,
-    onChange: ({ id }) => localStorage.setItem(WORKER_KEY, id),
+/** 选谁来做，下面写清楚文件会发给谁、用谁的额度。id 是先选中谁，默认是上次选的。value 直接发给后台。 */
+export function workerPicker(context, id = chosenWorker(context).model) {
+  const note = el("p", "muted small");
+  const explain = (chosen) => {
+    const { provider } = context.workers.find((one) => one.id === chosen);
+    note.textContent = s.privacy(t.companies[provider], s.plans[provider]) + (context.noGpt ? s.noGpt[context.noGpt] : "");
+  };
+  const picker = modelPicker({
+    models: context.workers, place: "work", id,
+    onChange: (chosen) => { localStorage.setItem(WORKER_KEY, chosen.id); explain(chosen.id); },
   });
   const row = el("div", "worker");
-  row.append(...nodes);
-  return row;
+  row.append(...picker.nodes);
+  explain(id);
+  return { nodes: [field(s.worker, row), note], get value() { return { model: picker.value.id, effort: picker.value.effort }; } };
 }
 
 /** 弹出系统的选文件夹窗口。返回是否已经选好，选不成时说明原因。 */
@@ -57,12 +64,12 @@ export async function chooseFolder(context) {
 
 function openStart(idea, context) {
   const extra = textInput("", 10000, 4, s.extraPlaceholder);
+  const worker = workerPicker(context);
   openForm(s.startTitle(idea.text), [
     el("p", "muted", s.how(context.maxRunning)),
     field(s.extra, extra),
-    field(s.worker, workerPicker(context)),
-    el("p", "muted small", s.privacy),
-  ], () => context.act("jobs", { idea: idea.id, ...chosenWorker(context), text: extra.value }), s.go);
+    ...worker.nodes,
+  ], () => context.act("jobs", { idea: idea.id, ...worker.value, text: extra.value }), s.go);
 }
 
 /** “进展”里正在处理的任务，一件一张卡片。 */
@@ -169,6 +176,17 @@ function card(job, context) {
   };
   const openAgain = (title, text = "") => write("continue", title, s.again, { text });
   const again = (label, title) => button(label, () => openAgain(title));
+  /** 没做成，换一个 AI 接着做。先选中别家的，多半是这一家的额度用完了。 */
+  const swap = () => {
+    const providerOf = (id) => context.workers.find((one) => one.id === id)?.provider;
+    const other = context.workers.find(({ provider }) => provider !== providerOf(job.model));
+    const worker = workerPicker(context, other?.id);
+    const request = textInput("", 10000, 4, s.againPlaceholder);
+    openForm(s.swapTitle, [el("p", "muted", s.swapHint), ...worker.nodes, field(s.again, request)], async () => {
+      await context.act(`jobs/${job.id}/continue`, { ...worker.value, text: request.value });
+      forget(job.id);
+    }, s.go);
+  };
   const row = el("div", "row job-actions");
 
   if (job.status === "running") {
@@ -214,7 +232,7 @@ function card(job, context) {
       row.append(...tryout.buttons, again(s.revise, s.reviseTitle), act("reveal", s.reveal));
     } else if (job.status === "stopped") {
       node.append(...tryout.notes);
-      row.append(again(s.resume, s.resumeTitle), ...tryout.buttons);
+      row.append(again(s.resume, s.resumeTitle), ...(job.error ? [button(s.swap, swap)] : []), ...tryout.buttons);
     } else {
       node.append(el("p", "muted", job.self ? s.appliedSelf : s.applied));
       if (job.overlap.length) node.append(el("p", "muted", s.merged(job.overlap.join("、"))));

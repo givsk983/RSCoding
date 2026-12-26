@@ -7,6 +7,7 @@
 //   next   撞车后重新准备的副本，准备好了就换掉上面几个
 //   show   预览时运行的那一份，关掉预览就删（见 preview.ts）
 //   session.txt 和 Claude Code 说过的几段对话的编号（见 providers/claude-sessions.ts）
+//   codex/      GPT 动手时，Codex 的设置和说过的话（见 providers/codex.ts）
 //   deps.json 装依赖时记下的（见 deps.ts），依赖本身在 work/node_modules
 //   git    只用来列文件的空 git 仓库，不会动用户自己的 git
 //   package.json  空的。Node 会往上层文件夹找它，找到这里就停，不会因为更上层不许读而报错
@@ -19,6 +20,7 @@ import { promisify } from "node:util";
 import { LOCKS, moveDeps } from "./deps.ts";
 import { dataDir } from "./paths.ts";
 import { sessionFile } from "./providers/claude-sessions.ts";
+import { codexDir } from "./providers/codex.ts";
 import { ProviderError } from "./providers/types.ts";
 import { askFolder, inApp } from "./shell.ts";
 
@@ -29,7 +31,7 @@ const MAX_DIFF = 200_000;
 
 // 不复制、也不会改到的文件：依赖、系统杂项、各种 AI 工具自己的设置，以及常见的密钥文件。
 const SKIP = [
-  ".git", "node_modules", ".venv", "venv", "__pycache__", ".DS_Store", ".claude", ".gemini", ".agents",
+  ".git", "node_modules", ".venv", "venv", "__pycache__", ".DS_Store", ".claude", ".codex", ".gemini", ".agents",
   ".env", ".env.*", "!.env.example", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc",
 ];
 
@@ -160,6 +162,17 @@ export async function copyProject(folder: string, jobDir: string): Promise<void>
     await copy(join(folder, path), join(jobDir, "base", path));
     await copy(join(jobDir, "base", path), join(jobDir, "work", path));
   }
+}
+
+/**
+ * 副本还是不是原来那个文件夹。AI 要是把它挪走、换成指向别处的链接，再去读就读到外面去了。
+ * 换过的话，去掉链接和上次的成果，下次会重新复制一份。
+ */
+export async function isIntact(jobDir: string): Promise<boolean> {
+  const work = join(jobDir, "work");
+  if ((await lstat(work).catch(() => undefined))?.isDirectory()) return true;
+  for (const path of [work, join(jobDir, "result")]) await rm(path, { recursive: true, force: true });
+  return false;
 }
 
 // ---------- 对比 ----------
@@ -452,6 +465,7 @@ export async function moveIn(jobDir: string): Promise<void> {
   await rename(join(old, "next"), jobDir);
   await moveDeps(old, jobDir);
   if (existsSync(sessionFile(old))) await copyFile(sessionFile(old), sessionFile(jobDir));
+  if (existsSync(codexDir(old))) await rename(codexDir(old), codexDir(jobDir));
   await rm(old, { recursive: true, force: true });
 }
 

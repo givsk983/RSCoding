@@ -1,6 +1,6 @@
-// 在隔离里运行别人写的、AI 写的程序（装依赖、开预览），用 macOS 自带的 sandbox-exec。
+// 在隔离里运行别人写的、AI 写的程序（装依赖、开预览、让 Codex 动手），用 macOS 自带的 sandbox-exec。
 // 规则是“默认什么都不许”，只放开下面列出来的。隔离开不起来就不运行。
-// 改动这里之后要跑 node tests/run.mjs isolation：它会真的从里面往外闯，逐项看拦不拦得住。
+// 改动这里之后要跑 node tests/run.mjs isolation codex-limits：它们会真的从里面往外闯，逐项看拦不拦得住。
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -46,6 +46,15 @@ const RULES = `(version 1)
 (allow file-read* (subpath (param "COPY")))
 `;
 
+/**
+ * 放在最后，后面的算数：里面的东西能写，这几个文件夹本身不能动。
+ * 不然能把整个文件夹挪走，在原地放一个指向别处的链接，渐识渐行下次就会顺着它去读写副本外面的文件（实际试过，真的能换）。
+ * 只禁挪走、删掉和重建。全禁的话，有的程序会以为这里不能写：Codex 就因此接不上之前的对话。
+ */
+const FIXED = `
+(deny file-write-unlink file-write-create (literal (param "COPY")) (literal (param "TEMP")))
+`;
+
 /** 装依赖：副本里只许写 node_modules。只能连外面的网站，连不上这台电脑上的其他程序。 */
 const INSTALL_RULES = `
 (allow file-write* (regex (string-append "^" (param "COPY_RE") "/(.*/)?node_modules(/|$)")))
@@ -58,6 +67,25 @@ const INSTALL_RULES = `
 /** 预览：副本里随便写（看完就删的那一份），没有网络。 */
 const PREVIEW_RULES = `
 (allow file-write* (subpath (param "COPY")))
+`;
+
+/**
+ * Codex：整个关在里面，它运行的命令也一样。副本里除了最外层的 .git 都能写，另外能写自己的文件夹（HOME），但不能换掉渐识渐行写的设置。
+ * 不许写 .git，是因为用户在“终端”里打开副本时，git 会照里面的设置去运行程序。
+ * 网络只放开一个端口，那里是渐识渐行自己的转接（见 providers/codex.ts），再由它去连 OpenAI。
+ * 用 Codex 自带的沙盒不行：2026-12-25 试过，它里面的命令能读到别的程序的环境变量。系统也不许两层沙盒套着用。
+ * cfprefs 那几条是 Codex 启动时非要看一眼公司有没有统一管理它，只放开它自己的那一份设置。
+ */
+const CODEX_RULES = `
+(allow file-write* (subpath (param "COPY")))
+(allow file-read* (subpath (param "CLI")) (subpath (param "BIN")) (subpath "/Library/Developer/CommandLineTools"))
+(allow file-read-metadata (path-ancestors (param "CLI")) (path-ancestors "/Library/Developer/CommandLineTools"))
+(allow file-read* file-write* (subpath (param "HOME")))
+(deny file-write-unlink file-write-create (literal (param "HOME")))
+(deny file-write* (literal (param "CONFIG")) (subpath (param "GIT")))
+(allow mach-lookup (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.cfprefsd.agent"))
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow user-preference-read (preference-domain "com.openai.codex"))
 `;
 
 interface Tools {
@@ -192,7 +220,7 @@ export function runNpm({ args, copy, temp, signal, env, cache }: Request): Run {
   const id = `${TAG}-${randomUUID()}`;
   const child = spawn("/bin/sh", [
     "-c", KEEPER, "jianshi", SANDBOX, ...Object.entries(params).flatMap(([name, value]) => ["-D", `${name}=${value}`]),
-    "-p", RULES + (cache ? INSTALL_RULES + proxyRules() : PREVIEW_RULES), tools.node, join(tools.npm, "bin", "npm-cli.js"), ...args,
+    "-p", RULES + (cache ? INSTALL_RULES + proxyRules() : PREVIEW_RULES) + FIXED, tools.node, join(tools.npm, "bin", "npm-cli.js"), ...args,
   ], {
     cwd: copy,
     detached: true, // 自成一组，停的时候整组一起停
@@ -229,6 +257,48 @@ export function runNpm({ args, copy, temp, signal, env, cache }: Request): Run {
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) stop();
   return { exited, log: () => stripVTControlCharacters(log) };
+}
+
+interface Boxed {
+  /** Codex 的程序。 */
+  file: string;
+  args: string[];
+  copy: string;
+  /** Codex 自己的文件夹、临时文件夹，和放 node、npm 的文件夹。 */
+  home: string;
+  temp: string;
+  bin: string;
+  /** 只连得上这个端口。 */
+  port: number;
+}
+
+/** 把 Codex 关在隔离里要用的命令和环境变量。用完调用 clean，停掉它留在后台的程序。 */
+export function boxCodex({ file, args, copy, home, temp, bin, port }: Boxed) {
+  if (process.platform !== "darwin" || !existsSync(SANDBOX)) throw new ProviderError("sandbox_missing");
+  const tools = findTools();
+  if (tools) {
+    symlinkSync(tools.node, join(bin, "node"));
+    for (const name of ["npm", "npx"]) symlinkSync(join(tools.npm, "bin", `${name}-cli.js`), join(bin, name));
+  }
+  const cli = dirname(dirname(realpathSync(file)));
+  const params = {
+    COPY: copy, TEMP: temp, NODE: tools?.node ?? "/usr/bin/true", NPM: tools?.npm ?? "/usr/bin/true", STOP: join(dirname(copy), "package.json"),
+    CLI: cli, BIN: bin, HOME: home, CONFIG: join(home, "config.toml"), GIT: join(copy, ".git"),
+  };
+  const id = `${TAG}-${randomUUID()}`;
+  return {
+    file: SANDBOX,
+    args: [
+      ...Object.entries(params).flatMap(([name, value]) => ["-D", `${name}=${value}`]),
+      "-p", `${RULES}${CODEX_RULES}(allow network-outbound (remote ip "localhost:${port}"))${FIXED}`, file, ...args,
+    ],
+    // 从零写起，不带上用户的环境变量，里面可能有密钥。
+    env: {
+      PATH: [bin, join(cli, "codex-path"), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+      HOME: home, CODEX_HOME: home, TMPDIR: temp, LANG: "zh_CN.UTF-8", JIANSHI_RUN: id,
+    },
+    clean: () => sweep(id, (folder) => folder.startsWith(temp)),
+  };
 }
 
 export const removeTemp = (temp: string) => rm(temp, { recursive: true, force: true, maxRetries: 5 });

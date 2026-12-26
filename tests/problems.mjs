@@ -23,7 +23,7 @@ await go(`/jobs/${h.id}/apply`);await go(`/jobs/${J(0).id}/apply`);await W.until
 await go(`/jobs/${h.id}/undo`);await W.until(()=>P("首页").status==="doing");ok(true,"撤销后变回处理中");await go(`/jobs/${h.id}/discard`);await W.until(()=>P("首页").status==="open");ok(P("首页").handler_id===null,"不要了，问题还在");await go(`/jobs/${J(0).id}/dismiss`);await W.until(d=>!d.jobs.length);ok(P("按钮").status==="done"&&P("按钮").source==="加按钮","收起后还记得",P("按钮"));
 // 不用管 / 又想管
 await go(`/problems/${P("首页").id}/drop`);await W.until(()=>P("首页").status==="dropped");ok((await go(`/problems/${P("首页").id}/drop`))?.error==="problem_changed"&&(await go(`/problems/${P("首页").id}/send`,{model:M}))?.error==="problem_changed","不用管的不能派");await a.drive(id,"round",{seats:[M]});ok(talk().discussion.some(x=>x.text.includes("用户说不用管")),"在座的 AI 知道不用管了");
-await go(`/problems/${P("首页").id}/reopen`);await W.until(()=>P("首页").status==="open");ok((await go(`/problems/${id}/drop`))?.error==="problem_changed"&&(await a.post(`${B}/problems/${P("首页").id}/xx`)).status===404&&(await a.post(`${B}/problems/${P("首页").id}/send`,{model:"gpt-6.2-sol"})).status===400,"不对的请求都拒绝");
+await go(`/problems/${P("首页").id}/reopen`);await W.until(()=>P("首页").status==="open");ok((await go(`/problems/${id}/drop`))?.error==="problem_changed"&&(await a.post(`${B}/problems/${P("首页").id}/xx`)).status===404&&(await a.post(`${B}/problems/${P("首页").id}/send`,{model:"gemini-4-hydrogen"})).status===400,"不对的请求都拒绝");
 // 还在做的时候，它提的问题要等一等
 w(a.home+"/x","");await go("/jobs",{idea:I[1],model:M,text:`脚本:${q("decide","乙要不要存档")}await until("放行2")`});await W.until(()=>P("乙要"));ok((await go(`/problems/${P("乙要").id}/send`,{model:M,text:"要"}))?.error==="problem_busy","它还在做，等它停下来");
 // 做不下去、最多 5 条、重做时不重复

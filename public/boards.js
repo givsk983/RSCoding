@@ -603,7 +603,7 @@ function pathOf(idea) {
 /** “让 AI 动手”需要的东西。 */
 const context = () => ({
   data,
-  workers: app.models().filter(({ id }) => app.workers().includes(id)),
+  workers: app.workers(), noGpt: app.noGpt(),
   maxRunning: app.maxRunning(),
   modelName,
   act: (path, body = {}) => postJson(`/api/boards/${boardId}/${path}`, body),

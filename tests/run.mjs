@@ -1,5 +1,5 @@
 // 一次跑完全部检查：node tests/run.mjs。只跑几组：node tests/run.mjs jobs merge
-// 用的都是假的 AI，不花额度，也不碰聊天记录。大约 20 秒。
+// 用的都是假的 AI，不花额度，也不碰聊天记录。大约 30 秒。
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";

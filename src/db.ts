@@ -700,7 +700,7 @@ const jobStatements = {
   add: db.prepare(`
     INSERT INTO jobs (id, board_id, idea_id, title, note, model, effort, folder, status, turns, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`),
-  save: db.prepare("UPDATE jobs SET status = ?, turns = ?, changes = ?, error = ?, overlap = ? WHERE id = ?"),
+  save: db.prepare("UPDATE jobs SET model = ?, effort = ?, status = ?, turns = ?, changes = ?, error = ?, overlap = ? WHERE id = ?"),
   ofIdea: db.prepare("SELECT 1 FROM jobs WHERE idea_id = ? AND status <> 'applied' LIMIT 1"),
   others: db.prepare("SELECT title FROM jobs WHERE folder = ? AND id <> ? AND status IN ('running', 'ready') ORDER BY rowid"),
   applied: db.prepare("SELECT id FROM jobs WHERE folder = ? AND status = 'applied'"),
@@ -736,9 +736,9 @@ export function addJob(job: Pick<Job, "board_id" | "idea_id" | "title" | "note" 
   return id;
 }
 
-export function saveJob(job: Pick<Job, "id" | "status" | "turns" | "changes" | "error" | "overlap">): void {
-  const { id, status, turns, changes, error, overlap } = job;
-  jobStatements.save.run(status, JSON.stringify(turns), JSON.stringify(changes), error, JSON.stringify(overlap), id);
+export function saveJob(job: Pick<Job, "id" | "model" | "effort" | "status" | "turns" | "changes" | "error" | "overlap">): void {
+  const { id, model, effort, status, turns, changes, error, overlap } = job;
+  jobStatements.save.run(model, effort, status, JSON.stringify(turns), JSON.stringify(changes), error, JSON.stringify(overlap), id);
 }
 
 export function deleteJob(id: string): void {

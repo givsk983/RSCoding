@@ -14,7 +14,7 @@ import {
 } from "./db.ts";
 import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
-import { actOnJob, goBack, handleProblem, jobDiff, markProblem, MAX_RUNNING, recoverJobs, startJob, stopJobs, workers } from "./jobs.ts";
+import { actOnJob, goBack, handleProblem, jobDiff, markProblem, MAX_RUNNING, noGpt, recoverJobs, startJob, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
 import { choose, type Chosen, MAX_SEATS, models, systemPrompt } from "./models.ts";
 import { cleanLooks } from "./overview.ts";
@@ -222,13 +222,13 @@ async function handleJobs(res: ServerResponse, boardId: string, jobId: string | 
   const job = getJob(jobId);
   if (job?.board_id !== boardId) throw new HttpError(404, "job_changed");
   if (action === "diff") return sendJson(res, 200, { diff: await jobDiff(job, String(body.path)) });
-  await actOnJob(job, action ?? "", request, body.install === true);
+  await actOnJob(job, action ?? "", request, { agreed: body.install === true, worker: body.model === undefined ? undefined : readWorker(body) });
   sendJson(res, 200, {});
 }
 
 function readWorker({ model, effort }: any): Chosen {
-  const worker = workers.some(({ id }) => id === model) && choose(model, effort);
-  if (!worker) throw new HttpError(400, "bad_request");
+  const worker = choose(model, effort);
+  if (!worker || !workers().find(({ id }) => id === model)?.efforts.includes(worker.effort)) throw new HttpError(400, "bad_request");
   return worker;
 }
 
@@ -350,7 +350,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       app: "jianshi",
       models: models.map((model) => ({ ...model, available: available[model.provider] })),
       maxSeats: MAX_SEATS,
-      workers: workers.map((worker) => worker.id),
+      workers: workers(),
+      noGpt: noGpt(),
       maxRunning: MAX_RUNNING,
       chatgpt: chatgptStatus(),
       conversations: listConversations(),

@@ -7,7 +7,7 @@ const {id}=await a.json("/api/boards",{topic:"测试"});const B=`/api/boards/${i
 let q=await a.post(B+"/jobs",{idea,model:M});ok(q.status===409&&(await q.json()).error==="no_folder","没选文件夹");
 s=await a.json(B+"/folder");ok(s.board.folder===null,"取消选择");for(const bad of ["/",a.home,a.home+"/Desktop","/usr/lib",a.dir,a.home+"/.ssh",F+"/index.html","/不存在"]){mk(a.home+"/Desktop",{recursive:true});mk(a.home+"/.ssh",{recursive:true});w(a.home+"/pick",bad+"\n");q=await a.post(B+"/folder");ok(q.status===409&&(await q.json()).error==="bad_folder","拒绝 "+bad)}
 w(a.home+"/pick",F+"/\n");s=await a.json(B+"/folder");ok(s.board.folder===realpathSync(F),"选好",s.board);
-ok((await a.post(B+"/jobs",{idea,model:"gpt-6.2-sol"})).status===400,"只允许 Claude");ok((await a.post(B+"/jobs",{idea:"x",model:M})).status===404,"没有这条点子");
+ok((await a.post(B+"/jobs",{idea,model:"gemini-4-hydrogen"})).status===400,"Gemini 还不能动手");ok((await a.post(B+"/jobs",{idea:"x",model:M})).status===404,"没有这条点子");
 const W=await a.watch(id);const go=async(path,body)=>{const x=await a.post(B+path,body);return x.ok?null:await x.json()};
 await go("/jobs",{idea,model:M,text:"标题要大"});s=await W.until(d=>d.jobs[0]&&d.jobs[0].status!=="running");let j=s.jobs[0];
 ok(j.status==="ready",  "做完等你看",j);ok(j.changes.map(c=>c.kind[0]+":"+c.path).sort().join("|")===["m:.gitignore","m:index.html","d:old.txt","a:新文件.txt","a:a/b/c.js"].sort().join("|"),"改动清单（不含 .env、node_modules，AI 改 .gitignore 也藏不住）",j.changes);

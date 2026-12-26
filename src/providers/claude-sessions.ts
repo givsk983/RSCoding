@@ -1,13 +1,13 @@
 // 让 Claude Code 接着上次的对话做。它把对话存在自己的文件夹里，渐识渐行记下每份副本用过的编号，
 // 副本不要了就把这几份一起删掉；用户自己在 Claude Code 里的对话不碰。
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { rm, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const isId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
-/** 每行一个编号，最后一行是现在用的。 */
+/** 每行一个编号，最后一行是现在用的；最后一行不是编号，就是没有能接着用的。 */
 export const sessionFile = (jobDir: string) => join(jobDir, "session.txt");
 
 function idsOf(jobDir: string): string[] {
@@ -18,13 +18,22 @@ function idsOf(jobDir: string): string[] {
   }
 }
 
-/** 上次的对话；还没有过就是 undefined。 */
-export const lastSession = (jobDir: string) => idsOf(jobDir).at(-1);
+/** 上次的对话；还没有过，或者中间换别的 AI 做过，就是 undefined。 */
+export function lastSession(jobDir: string): string | undefined {
+  if (!existsSync(sessionFile(jobDir))) return undefined;
+  const last = readFileSync(sessionFile(jobDir), "utf8").trimEnd().split("\n").at(-1);
+  return isId(last) ? last : undefined;
+}
+
+/** 中间换别的 AI 做过，上次的对话对不上现在的样子了。编号还留着，以后好删。 */
+export function forgetSession(jobDir: string): void {
+  if (lastSession(jobDir)) appendFileSync(sessionFile(jobDir), "换人了\n");
+}
 
 /** 开一段新的对话。先记下编号再开始，中途断电也不会漏删。 */
 export function newSession(jobDir: string): string {
   const id = randomUUID();
-  writeFileSync(sessionFile(jobDir), [...idsOf(jobDir), id, ""].join("\n"));
+  appendFileSync(sessionFile(jobDir), `${id}\n`);
   return id;
 }
 

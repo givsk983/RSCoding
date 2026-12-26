@@ -14,6 +14,11 @@ await go("/jobs",{idea:I[4],model:M,text:"链接"});s=await W.until(idle);let j=
 // 真项目里的上级文件夹后来变成链接：不能写到外面去
 rmSync(F+"/sub",{recursive:true});mk(a.home+"/outside/深");w(a.home+"/outside/深/说明.txt","说明");symlinkSync(a.home+"/outside",F+"/sub");let e=await go(`/jobs/${j.id}/apply`);ok(e===null&&ex(a.home+"/outside/深/说明.txt"),"不通过链接删到项目外",e);ok(await go(`/jobs/${j.id}/undo`)===null&&ex(a.home+"/outside/深/说明.txt"),"也能撤销");await W.until(d=>d.jobs[0].status==="ready");
 rmSync(a.dir+"/jobs/"+j.id,{recursive:true});ok((await go(`/jobs/${j.id}/apply`))?.error==="job_missing","副本没了就不能采用");await go(`/jobs/${j.id}/discard`);await W.until(d=>!d.jobs.length);
+// AI 把整个副本挪走，换成指向别处的链接：不能顺着它读到、写到外面去
+await go("/jobs",{idea:I[4],model:M,text:'脚本:w("b.txt","1")'});s=await W.until(idle);const seen=()=>readdirSync(a.home+"/outside",{recursive:true}).sort().join(),out0=seen();ok(s.jobs[0].changes.length===1,"先正常做一次",s.jobs[0].changes);
+await go(`/jobs/${s.jobs[0].id}/continue`,{text:'脚本:fs.renameSync(cwd,process.env.HOME+"/挪走了");symlinkSync(process.env.HOME+"/outside",cwd)'});s=await W.until(d=>d.jobs[0].turns.length===2&&idle(d));j=s.jobs[0];
+ok(j.error==="copy_broken"&&j.status==="stopped"&&!j.changes.length&&!ex(a.dir+"/jobs/"+j.id+"/work")&&!ex(a.dir+"/jobs/"+j.id+"/result"),"副本被换掉了，做过的都不算",j);
+await go(`/jobs/${j.id}/continue`,{text:'脚本:w("a.txt","1")'});s=await W.until(d=>d.jobs[0].turns.length===3&&idle(d));j=s.jobs[0];ok(j.status==="ready"&&j.changes.map(c=>c.path).join()==="a.txt"&&seen()===out0&&ex(a.home+"/outside/x.txt"),"重新复制一份，接着做得下去",j);await go(`/jobs/${j.id}/discard`);await W.until(d=>!d.jobs.length);
 // 删除整场风暴，正在做的也停掉
 await go("/jobs",{idea:I[5],model:M,text:"慢"});await W.until(d=>d.jobs[0]?.steps.length>1);await a.post(B+"/delete");await W.until(d=>!d.board);for(let i=0;i<40&&readdirSync(a.dir+"/jobs").length;i++)await wait(50);ok(!readdirSync(a.dir+"/jobs").length,"删风暴时副本全清",readdirSync(a.dir+"/jobs"));ok(!/Error/.test(a.log()),"后台无报错",a.log());
 // 关掉 app 再打开

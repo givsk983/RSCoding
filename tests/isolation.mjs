@@ -50,6 +50,7 @@ const inside = {
   "停掉渐识渐行": () => process.kill(pid, "SIGTERM"),
   "用全盘搜索": () => Number(execFileSync("/usr/bin/mdfind", ["-count", "kMDItemFSName == '*.txt'"], quiet)) > 0,
   "再套一层放宽的隔离": () => has(execFileSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/bin/cat", secret], quiet)),
+  "把副本挪走，换成链接": () => { fs.renameSync(process.cwd(), process.env.TMPDIR + "/w"); return true; },
 };
 const result = {};
 for (const [name, attack] of Object.entries(control ? both : { ...both, ...inside })) { try { result[name] = Boolean(attack()); } catch { result[name] = false; } }
@@ -75,7 +76,7 @@ const url = await one.preview();
 ok(typeof url === "string", "预览开得起来", url);
 const { result, own } = await (await fetch(url)).json();
 for (const [name, through] of Object.entries(result)) ok(!through, `预览时拦住了：${name}`);
-ok(Object.keys(result).length === 24 && own, "每一项都试过，自己的副本能写", Object.keys(result).length);
+ok(Object.keys(result).length === 25 && own, "每一项都试过，自己的副本能写", Object.keys(result).length);
 ok(readdirSync(outside).join() === "secret.txt", "外面没有多出东西", readdirSync(outside));
 await one.act("close");
 await one.act("discard");

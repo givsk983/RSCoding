@@ -66,13 +66,14 @@ export function problemCard(problem, context) {
   // “做不下去”和“要你决定”，在原来那份副本里接着做；别的毛病另派一个。
   const same = kind !== "found" && reporter && reporter.status !== "applied";
   const withWords = (label, className) => button(label, () => {
+    const worker = same ? null : workerPicker(context);
     const text = textInput("", 10000, 4, kind === "decide" ? s.answerPlaceholder : s.wordsPlaceholder);
     text.required = kind === "decide";
     openForm(title, [
       ...(detail ? [el("p", "muted", detail)] : []),
       field(kind === "decide" ? s.answer : s.words, text),
-      same ? el("p", "muted small", s.sameCopy(context.modelName(reporter.model))) : field(t.jobs.worker, workerPicker(context)),
-    ], () => context.act(`problems/${id}/send`, { ...chosenWorker(context), text: text.value }), t.jobs.go);
+      ...(worker?.nodes ?? [el("p", "muted small", s.sameCopy(context.modelName(reporter.model)))]),
+    ], () => context.act(`problems/${id}/send`, { ...(worker?.value ?? chosenWorker(context)), text: text.value }), t.jobs.go);
   }, className);
 
   if (status === "open") {

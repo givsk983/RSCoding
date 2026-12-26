@@ -10,11 +10,13 @@ import {
 } from "./db.ts";
 import { clearCache } from "./deps.ts";
 import { emit } from "./events.ts";
-import { type Chosen, type Effort, models } from "./models.ts";
+import { type Chosen, type Effort, type Model, models } from "./models.ts";
 import { jobsDir, sourceDir } from "./paths.ts";
 import { collector, reportGuide } from "./problems.ts";
 import { type Step, workWithClaude } from "./providers/claude.ts";
-import { lastSession, newSession, removeSessions } from "./providers/claude-sessions.ts";
+import { forgetSession, lastSession, newSession, removeSessions } from "./providers/claude-sessions.ts";
+import { findCodex, forgetThread, lastThread, workWithCodex } from "./providers/codex.ts";
+import { availability } from "./providers/index.ts";
 import { ProviderError } from "./providers/types.ts";
 import { askGuide, takeQuestion } from "./questions.ts";
 import { killLeftovers } from "./sandbox.ts";
@@ -22,16 +24,26 @@ import { tellShell } from "./shell.ts";
 import { beginTryout, endTryout, forgetNeeds, forgetTryout, isInstalled, isInstalling, tryoutState } from "./tryout.ts";
 import { changeProject, inTurn, previewRestore, restore } from "./versions.ts";
 import {
-  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, moveIn, reveal,
-  settled, SPARE, undoChanges,
+  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, moveIn,
+  reveal, settled, SPARE, undoChanges,
 } from "./workspace.ts";
 
 const MAX_STEPS = 200;
 /** 最多几个 AI 同时动手。再多的话，订阅额度用得太快，用户也看不过来。 */
 export const MAX_RUNNING = 3;
 
-/** 能动手的模型。目前只有 Claude Code 的限制逐项试过。 */
-export const workers = models.filter(({ provider }) => provider === "claude");
+const providerOf = (id: string) => models.find((model) => model.id === id)?.provider;
+
+/** 现在能动手的模型。Gemini 还不行：它的限制没有逐项试过。一家都没接上时列出 Claude，动手时再说明缺什么。 */
+export function workers(): Model[] {
+  const ready = availability();
+  const usable = models.filter(({ provider }) => (provider === "claude" ? ready.claude : provider === "chatgpt" && ready.chatgpt && findCodex()))
+    .map((model) => ({ ...model, efforts: model.efforts.filter((effort) => effort !== "none") })); // Codex 没有“不思考”这一档
+  return usable.length ? usable : models.filter(({ provider }) => provider === "claude");
+}
+
+/** GPT 为什么不在能动手的里面：没登录，或者没有 Codex。 */
+export const noGpt = () => (!availability().chatgpt ? "login" : findCodex() ? null : "codex");
 
 const workerPrompt = `你替用户动手做事。用户基本没写过代码，看不懂代码。
 
@@ -127,8 +139,8 @@ const changed = (boardId: string) => emit(boardId, {
 async function prepare(job: Job): Promise<boolean> {
   const dir = jobDir(job.id);
   const last = job.turns.at(-1)!;
-  // 上次还没复制完就断了的，重新复制。
-  if (!existsSync(join(dir, "result"))) {
+  // 上次还没复制完就断了的，还有副本不对了的，重新复制。
+  if (!existsSync(join(dir, "result")) || !await isIntact(dir)) {
     await rm(dir, { recursive: true, force: true });
     await inTurn(job.folder, () => copyProject(job.folder, dir));
     await collectChanges(dir);
@@ -157,27 +169,32 @@ async function work(job: Job, { abort, steps }: Live, onText: (text: string) => 
   const now = {
     ...(isInstalled(id) && { installed: true }), ...(others.length && { others }), ...(known.length && { known }), ...(merge && { merge }),
   };
-  const run = (session: { id: string; resume: boolean }, input: object) => workWithClaude({
-    mode: "work", model: job.model, effort: job.effort as Effort, system: workerPrompt, cwd: copyOf(id), signal: abort.signal, session, input, onText,
-    onStep: (step) => {
+  const common = {
+    model: job.model, effort: job.effort as Effort, system: workerPrompt, signal: abort.signal, onText,
+    onStep: (step: Step) => {
       steps.push(step);
       if (steps.length > MAX_STEPS) steps.shift();
       emit(job.board_id, { type: "step", id, steps });
     },
-  });
+  };
+  const isGpt = providerOf(job.model) === "chatgpt";
+  /** last 是上次那段对话，给了就接着它做。 */
+  const run = (input: object, last?: string) => (isGpt
+    ? workWithCodex({ ...common, input, jobDir: dir, thread: last })
+    : workWithClaude({ ...common, input, mode: "work", cwd: copyOf(id), session: { id: last ?? newSession(dir), resume: Boolean(last) } }));
 
-  const last = before && lastSession(dir);
+  const last = before && (isGpt ? lastThread(dir, workerPrompt) : lastSession(dir));
   if (last) {
     try {
-      return await run({ id: last, resume: true }, {
+      return await run({
         request, ...(before.question && { answering: before.question.text }), ...(!before.question && !before.summary && { interrupted: true }), ...now,
-      });
+      }, last);
     } catch (error) {
       if (!(error instanceof ProviderError) || error.code !== "session_missing") throw error;
     }
   }
   const earlier = turns.slice(0, -1).map(({ request, summary, question }) => ({ request, summary, ...(question && { asked: question.text }) }));
-  return run({ id: newSession(dir), resume: false }, {
+  return run({
     task, note, request, project: board.topic, background: board.background, ...(earlier.length && { earlier }), ...now,
   });
 }
@@ -195,7 +212,9 @@ async function perform(id: string): Promise<void> {
     if (!needed) {
       job.turns.pop();
     } else if (!abort.signal.aborted) {
-      const said = await work(job, running, (text) => { if (getJob(id)) takeProblems(text); });
+      const said = await work(job, running, (text) => { if (getJob(id)) takeProblems(text); }).finally(async () => {
+        if (existsSync(jobDir(id)) && !await isIntact(jobDir(id))) throw new ProviderError("copy_broken");
+      });
       if (getJob(id)) {
         const { rest, question } = takeQuestion(takeProblems(said));
         if (question) last.question = question;
@@ -211,6 +230,7 @@ async function perform(id: string): Promise<void> {
     }
   } catch (failure) {
     error = failure instanceof ProviderError ? failure.code : "unknown";
+    if (error === "copy_broken") job.changes = []; // 成果跟着副本一起没了
     if (!(failure instanceof ProviderError)) console.error(failure);
   }
   live.delete(id);
@@ -347,8 +367,8 @@ async function addLock(id: string, path: string): Promise<Job | undefined> {
   return job;
 }
 
-/** 用户对任务的每一种操作。状态对不上时报错，例如连点了两次“采用”。agreed 是用户同意了先装依赖再预览。 */
-export async function actOnJob(job: Job, action: string, request: string, agreed = false): Promise<void> {
+/** 用户对任务的每一种操作。状态对不上时报错，例如连点了两次“采用”。agreed 是用户同意了先装依赖再预览。worker 是换一个 AI 接着做。 */
+export async function actOnJob(job: Job, action: string, request: string, { agreed = false, worker }: { agreed?: boolean; worker?: Chosen } = {}): Promise<void> {
   const allowed: Record<string, Job["status"][]> = {
     continue: ["ready", "stopped"], stop: ["running"], say: ["running"], apply: ["ready"], merge: ["ready"], undo: ["applied"], discard: ["ready", "stopped"],
     dismiss: ["applied"], reveal: ["ready", "stopped", "applied"], install: ["ready", "stopped"], preview: ["ready"], close: ["ready", "stopped"],
@@ -364,7 +384,15 @@ export async function actOnJob(job: Job, action: string, request: string, agreed
     running.words = [running.words, request].filter(Boolean).join("\n");
     return running.abort.abort();
   }
-  if (action === "continue" || action === "merge") return continueJob(job, request, undefined, action === "merge");
+  if (action === "continue" || action === "merge") {
+    const next = worker ? { ...job, model: worker.id, effort: worker.effort } : job;
+    return continueJob(next, request, () => {
+      // 换了一家，原来那段对话就接不上了，把之前的要求和总结重新交代一遍。
+      if (providerOf(next.model) === providerOf(job.model)) return;
+      forgetSession(jobDir(job.id));
+      forgetThread(jobDir(job.id));
+    }, action === "merge");
+  }
   if (action === "install" || action === "preview") {
     return beginTryout(job, { install: action === "install" || agreed, preview: action === "preview" }, {
       changed: () => changed(job.board_id), locked: (path) => addLock(job.id, path),

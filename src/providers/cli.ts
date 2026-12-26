@@ -1,4 +1,4 @@
-// 启动电脑上已登录的官方命令行程序（Claude Code、Antigravity），用量算在用户自己的订阅里。
+// 启动电脑上已登录的官方命令行程序（Claude Code、Codex、Antigravity），用量算在用户自己的订阅里。
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -9,7 +9,7 @@ import { ProviderError } from "./types.ts";
 
 const IDLE_TIMEOUT_MS = 180_000;
 
-export function findTool(name: "claude" | "agy"): string | undefined {
+export function findTool(name: "claude" | "codex" | "agy"): string | undefined {
   const file = process.platform === "win32" ? `${name}.exe` : name;
   const dirs = [
     join(homedir(), ".local", "bin"),
@@ -44,6 +44,8 @@ interface CliRun {
   signal: AbortSignal;
   /** 在哪个文件夹里启动，默认是一个空文件夹。 */
   cwd?: string;
+  /** 环境变量，默认只传必要的几个。 */
+  env?: NodeJS.ProcessEnv;
   /** 多久没有任何输出就当作卡住。 */
   idleMs?: number;
   /** 程序启动不了时用的错误代码。 */
@@ -54,9 +56,9 @@ interface CliRun {
 
 /** 运行到程序退出，返回它的报错文字。中途被 signal 停掉时正常返回，由调用的地方判断。 */
 export async function runCli(
-  { file, args, input, signal, cwd = emptyDir, idleMs = IDLE_TIMEOUT_MS, failCode, onEvent }: CliRun,
+  { file, args, input, signal, cwd = emptyDir, env = cleanEnv(), idleMs = IDLE_TIMEOUT_MS, failCode, onEvent }: CliRun,
 ): Promise<string> {
-  const child = spawn(file, args, { cwd, env: cleanEnv(), stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
 
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
