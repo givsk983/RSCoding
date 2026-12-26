@@ -25,9 +25,9 @@ const keeps = () => { const dir = join(app.dir, "projects"); return existsSync(d
 const box = (command) => `await see("run_command",{title:"上网",command:${JSON.stringify(command)}});`;
 const reachable = (port) => new Promise((resolve) => { const socket = connect(port, "127.0.0.1", () => { socket.destroy(); resolve(true); }); socket.on("error", () => resolve(false)); });
 
-// 这一组查的是 Claude 的旧接法，新接法不看这个开关（见 own.mjs）。GPT 平时能不能上网，见 online.mjs，这里先关掉。
+// 这一组查的是 Claude 的旧接法，新接法不看这个开关（见 own.mjs）。GPT、Gemini 平时能不能上网，见 online.mjs，这里先关掉。
 await app.post("/api/claude/hands", { own: false });
-await app.post("/api/gpt/online", { on: false });
+for (const provider of ["chatgpt", "gemini"]) await app.post("/api/online", { provider, on: false });
 
 // ---------- 关着 ----------
 ok((await state()).wide === false, "默认关着");

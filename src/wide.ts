@@ -1,8 +1,8 @@
-// AI 动手时能不能上网，有两个开关，都只有用户能动（存在数据库里，AI 碰不到）：
-// - “GPT 动手时能上网”：在设置里，默认开着（2026-12-26 用户同意的）。只多一个上网，电脑上的工具不给。
-// - “放开干活”：每个项目一个，默认关着。打开后 GPT 和 Gemini 能上网，也能用电脑上的工具。
+// AI 动手时能不能上网，看这几个开关，都只有用户能动（存在数据库里，AI 碰不到）：
+// - “GPT 动手时能上网”和 Gemini 的那一个：在设置里，默认开着（2026-12-26 用户同意的）。只多一个上网，电脑上的工具不给。
+// - “放开干活”：每个项目一个，默认关着。打开后 GPT、Gemini 和 Claude 的旧接法能上网，也能用电脑上的工具。
 // 隔离见 sandbox.ts，上网见 gate.ts，工具见 kit.ts。预览和打开项目不受影响，照旧不能上网。
-// Claude 用自带的工具时不看这两个，见 providers/claude-own.ts。
+// Claude 用自带的工具时不看这些，见 providers/claude-own.ts。
 import { lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";

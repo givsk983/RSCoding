@@ -87,7 +87,7 @@ try {
   await run('document.querySelector(".bench .back").click()');
   await until(SWITCH);
   ok(await run(`return ${SWITCH}.checked`) === false, "开关跟着变");
-  ok((await run(`return ${SWITCH}.closest(".setting").innerText`)).includes("GPT 平时就能上网"), "写着对 GPT 来说多了什么");
+  ok((await run(`return ${SWITCH}.closest(".setting").innerText`)).includes("GPT 和 Gemini 平时就能上网、自己装，打开后多的是能用电脑上的开发工具"), "写着对 GPT 和 Gemini 来说多了什么");
 
   // ---------- GPT 平时就能上网：关掉哪一个，话说得对 ----------
   const SLOW = `接着 脚本:run("ls");await sleep(20000)`;
@@ -96,17 +96,17 @@ try {
   await until('document.querySelector(".bench")?.innerText.includes("GPT 好了。")');
   const says = (words) => until(`document.querySelector(".bench-messages").innerText.includes(${JSON.stringify(words)})`);
   /** 让它慢慢做，做到一半关掉一个开关，等它自己接着做完。 */
-  const cutOff = async (n, path) => {
+  const cutOff = async (n, path, more) => {
     await app.post(`${B}/jobs/${two.id}/continue`, { text: SLOW });
     await two.until(({ turns, steps }) => turns.length === n && steps.length);
-    await app.post(path, { on: false });
+    await app.post(path, { ...more, on: false });
     await two.until(({ status, turns }) => status === "ready" && turns.length === n + 1);
   };
   await app.post(`${B}/wide`, { on: true });
   await cutOff(2, `${B}/wide`);
   await says("你关掉了“放开干活”。它停下手里这一步，照平时的规矩接着做");
   ok(!(await text(".bench-messages")).includes("网断了"), "关掉“放开干活”，GPT 还能上网，不说网断了", await text(".bench-messages"));
-  await cutOff(4, "/api/gpt/online");
+  await cutOff(4, "/api/online", { provider: "chatgpt" });
   await says("你关掉了 GPT 上网，网断了。它不上网，接着做");
   ok(true, "关掉 GPT 上网，写明断了网");
   ok(!(await page.seen()).errors.length && !/Error/.test(app.log()), "页面和后台都没有报错", [(await page.seen()).errors, app.log()]);

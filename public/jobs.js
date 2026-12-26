@@ -34,8 +34,10 @@ export function chosenWorker({ workers }) {
 }
 
 /** 选这一家来做的话，它碰得到哪里、能不能上网（见后台的 wide.ts）。 */
-const reachOf = (provider, { data, claudeOwn, gptOnline }) =>
-  (provider === "claude" && claudeOwn ? "own" : data.wide ? "wide" : provider === "chatgpt" && gptOnline ? "online" : "usual");
+const reachOf = (provider, { data, claudeOwn, online }) =>
+  (provider === "claude" && claudeOwn ? "own" : data.wide ? "wide" : online[provider] ? "online" : "usual");
+/** 平时动手就能上网的有哪几家。 */
+export const onlineNames = (online) => Object.keys(online).filter((provider) => online[provider]).map((provider) => t.makers[provider]);
 
 /** 选谁来做，下面写清楚文件会发给谁、用谁的额度。id 是先选中谁，默认是上次选的。value 直接发给后台。 */
 export function workerPicker(context, id = chosenWorker(context).model) {
@@ -54,14 +56,14 @@ export function workerPicker(context, id = chosenWorker(context).model) {
   return { nodes: [field(s.worker, row), note], get value() { return { model: picker.value.id, effort: picker.value.effort }; } };
 }
 
-/** 派活时先说好：要用依赖就直接装。每次都要自己勾，不记住。能上网的自己会装，不用问。 */
-export function installSwitch({ data, claudeOwn, gptOnline }) {
-  if (data.wide) return { nodes: [], value: {} };
+/** 派活时先说好：要用依赖就直接装。每次都要自己勾，不记住。能上网的自己会装，不用问；三家都会自己装，就不摆出来。 */
+export function installSwitch({ data, claudeOwn, online }) {
+  const selves = [...(claudeOwn ? [t.makers.claude] : []), ...onlineNames(online)];
+  if (data.wide || selves.length === 3) return { nodes: [], value: {} };
   const input = el("input");
   input.type = "checkbox";
   const label = el("label", "switch");
   label.append(input, el("span", "", s.mayInstall));
-  const selves = [claudeOwn && "Claude", gptOnline && "GPT"].filter(Boolean);
   return { nodes: [label, el("p", "muted small", s.mayInstallNote + (selves.length ? s.mayInstallSelf(selves) : ""))], get value() { return { install: input.checked }; } };
 }
 

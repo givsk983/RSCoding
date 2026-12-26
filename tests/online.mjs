@@ -1,11 +1,11 @@
-// “GPT 动手时能上网”：默认开着，只管 GPT，只多一个上网，电脑上的工具不给；做到一半关掉马上断。外面的网站是假的。
-// 真的 Codex 关不关得住，在 codex-limits.mjs 里；页面在 own-page.mjs 里。
+// GPT 和 Gemini 动手时默认能上网：各有各的开关，只多一个上网，电脑上的工具不给；做到一半关掉马上断。外面的网站是假的。
+// 真的 Codex 和 agy 关不关得住，在 codex-limits.mjs、gemini-limits.mjs 里；页面在 own-page.mjs、wide-page.mjs 里。
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openSite } from "./fakes/outside.mjs";
 import { checker, leftovers, openProject, pipesLeft, start } from "./lib.mjs";
 
-const { ok, end } = checker("GPT 默认能上网");
+const { ok, end } = checker("GPT 和 Gemini 默认能上网");
 const site = await openSite();
 let app = await start("online", 4546, { env: site.env });
 const [GPT, GEMINI] = ["gpt-6.2-sol", "gemini-4-hydrogen"];
@@ -13,8 +13,8 @@ const folderOf = (name) => { const folder = join(app.home, name); mkdirSync(fold
 const project = await openProject(app, folderOf("项目"));
 const { B, work } = project;
 await app.post("/api/claude/hands", { own: false });
-const turn = (on, more) => app.post("/api/gpt/online", { on }, more);
-const isOn = async () => (await app.get("/api/state")).gptOnline;
+const turn = (on, more) => app.post("/api/online", { provider: "chatgpt", on }, more);
+const isOn = async (provider = "chatgpt") => (await app.get("/api/state")).online[provider];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const keeps = () => { const dir = join(app.dir, "projects"); return existsSync(dir) ? readdirSync(dir).filter((name) => existsSync(join(dir, name, "keep"))).length : 0; };
 /** 假的 Codex 收到的，按先后排。 */
@@ -25,7 +25,8 @@ const SHELL = 'const env=Object.fromEntries([...config.split("[shell_environment
 const box = (command) => `${SHELL}run("/bin/zsh -c '# 试试\\nx'");await sleep(50);last=sh(${JSON.stringify(command)});`;
 
 // ---------- 默认 ----------
-ok(await isOn() === true, "默认开着");
+ok(await isOn() === true && await isOn("gemini") === true, "默认都开着");
+ok((await Promise.all(["claude", "toString", undefined].map((provider) => app.post("/api/online", { provider, on: false })))).every(({ status }) => status === 400), "只有这两家有这个开关");
 ok((await Promise.all([turn(false, "http://evil.example"), turn(false, "null")])).every(({ status }) => status === 403) && await isOn() === true, "别的网页动不了它");
 const one = await work(box("curl -s http://site.test/; curl -s http://local.test/; echo 1 > ~/cache; echo [$ANDROID_HOME$JAVA_HOME]"), GPT);
 const first = calls().at(-1);
@@ -37,8 +38,25 @@ ok(/^\[agents\]\nenabled = true$/m.test(first.config) && !/project_doc_max_bytes
 ok(keeps() === 1 && !existsSync(join(app.home, "cache")) && !readdirSync(join(one.dir, "work")).includes("cache"), "缓存放在单独准备的文件夹，不进项目");
 await work('w("a.txt","1")');
 ok(app.calls().filter(({ args }) => args.includes("--permission-mode")).at(-1).sys.includes("命令不能联网"), "不管 Claude 的旧接法");
-const google = await work('last=await sh("curl -s -m 3 http://site.test/ || echo 没网")', GEMINI);
-ok(/没网/.test(google.job().turns[0].summary) && !google.job().turns[0].online && !google.job().sites.length, "也不管 Gemini", google.job().turns);
+const google = await work('last=await sh("curl -s http://site.test/; curl -s http://local.test/; cat ~/cache; echo [$ANDROID_HOME$JAVA_HOME]");own("search_web")', GEMINI);
+const asked = app.calls().filter(({ args }) => args.includes("--agent")).at(-1);
+ok(/外面的网站/.test(google.job().turns[0].summary) && /这台电脑或局域网/.test(google.job().turns[0].summary) && /\[\]/.test(google.job().turns[0].summary) && google.job().turns[0].online && !google.job().turns[0].wide && google.job().sites.length === 2, "Gemini 也能上网，连不上这台电脑，没有多给工具", google.job());
+ok(asked.config.tools.join() === "search_web" && ["search_web 能搜索网页", "你能上网查资料", "用不了"].every((text) => asked.system.includes(text)) && !["命令不能联网", "没有网络", "【要装依赖】"].some((text) => asked.system.includes(text)), "Gemini 能搜索，说明写的是能上网", asked.config);
+
+// ---------- 各管各的 ----------
+const slow = await work('say("慢慢来");while(!fs.existsSync(H+"/go"))await sleep(20);last="Gemini 做完了"', GEMINI, {}, false);
+await slow.until(({ steps }) => steps.length);
+await turn(false);
+await sleep(200);
+ok(slow.job().status === "running" && await isOn("gemini") === true && keeps() === 1, "关掉 GPT 的，不碰正在做的 Gemini", slow.job());
+await turn(true);
+await app.post("/api/online", { provider: "gemini", on: false });
+writeFileSync(join(app.home, "go"), "");
+await slow.until(({ status, turns }) => status === "ready" && turns.length === 2);
+const [was, now] = slow.job().turns;
+ok(was.online && now.shut === "gemini" && !now.online && await isOn() === true, "关掉 Gemini 的，它停下来，照不能上网的规矩接着做", slow.job().turns);
+const off = await work('last=await sh("curl -s -m 3 http://site.test/ || echo 没网")', GEMINI);
+ok(/没网/.test(off.job().turns[0].summary) && !off.job().sites.length && app.calls().filter(({ args }) => args.includes("--agent")).at(-1).config.tools.length === 0, "关掉后，Gemini 不能上网，也没有搜索", off.job().turns);
 
 // ---------- 接着做时，规矩没变就不提 ----------
 await one.act("continue", { text: `接着 脚本:${box("cat ~/cache")}` });

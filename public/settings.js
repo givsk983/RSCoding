@@ -31,25 +31,25 @@ export function showSettings({ state, signIn, signOut }) {
       ? settingRow("ChatGPT", s.chatgpt.noPlan, button(s.signInAgain, signIn), button(t.chatgpt.signOut, signOut))
       : settingRow("ChatGPT", s.chatgpt.off, button(t.chatgpt.signIn, signIn));
 
-  /** 一个开关。name 是它在 state 里叫什么，save 把新的样子告诉后台。 */
-  const toggle = (title, name, save) => {
+  /** 一个开关。on 是现在开没开，save 把新的样子告诉后台、记下来。 */
+  const toggle = (title, on, save) => {
     const label = el("label", "switch");
     const check = el("input");
     check.type = "checkbox";
-    check.checked = state[name];
+    check.checked = on;
     check.setAttribute("aria-label", title);
-    const word = el("span", "", state[name] ? s.on : s.off);
+    const word = el("span", "", on ? s.on : s.off);
     check.addEventListener("change", async () => {
       error.textContent = "";
       check.disabled = true;
       try {
         await save(check.checked);
-        state[name] = check.checked;
+        on = check.checked;
       } catch (failure) {
         error.textContent = errorText(failure);
       }
-      check.checked = state[name];
-      word.textContent = state[name] ? s.on : s.off;
+      check.checked = on;
+      word.textContent = on ? s.on : s.off;
       check.disabled = false;
     });
     label.append(check, word);
@@ -70,8 +70,17 @@ export function showSettings({ state, signIn, signOut }) {
     chatgpt,
     settingRow("Gemini", has("gemini") ? s.gemini.on : s.gemini.off, ...(has("gemini") ? [] : [button(t.boards.connect.gemini, showGeminiHelp)])),
     el("h3", "", s.hands),
-    settingRow(s.own, s.ownNote, toggle(s.own, "claudeOwn", (own) => api("/api/claude/hands", { own }))),
-    settingRow(s.gptOnline, s.gptOnlineNote, toggle(s.gptOnline, "gptOnline", (on) => api("/api/gpt/online", { on }))),
+    settingRow(s.own, s.ownNote, toggle(s.own, state.claudeOwn, async (own) => {
+      await api("/api/claude/hands", { own });
+      state.claudeOwn = own;
+    })),
+    ...["chatgpt", "gemini"].map((provider) => {
+      const { title, note } = s.online[provider];
+      return settingRow(title, note, toggle(title, state.online[provider], async (on) => {
+        await api("/api/online", { provider, on });
+        state.online[provider] = on;
+      }));
+    }),
     el("h3", "", s.data),
     settingRow(s.where, [s.whereNote, el("code", "", state.dataDir)], open),
     error,

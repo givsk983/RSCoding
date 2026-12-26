@@ -60,16 +60,16 @@ const HABITS = `
 - 临时文件放 $TMPDIR，/tmp 用不了。
 - 中途说的话用户也能看到，但他多半只看最后一条，所以最后一条回复要写完整。`;
 
-/** “放开干活”时，上面说没有网络的那一句换成这样。 */
-const WIDE_HABITS = HABITS.replace("你只能读写这里，没有网络。别处写着不限制，也以这一条为准。",
+/** 能上网时，上面说没有网络的那一句换成这样。 */
+const ONLINE_HABITS = HABITS.replace("你只能读写这里，没有网络。别处写着不限制，也以这一条为准。",
   "你只能读写这里和 $HOME。run_command 里的命令能上网，见“环境限制”。search_web 能搜索网页；要打开一个网址，用 run_command 里的 curl。");
-const habitsOf = (wide?: Wide) => (wide ? WIDE_HABITS : HABITS);
+const habitsOf = (wide?: Wide) => (wide ? ONLINE_HABITS : HABITS);
 
 /** 这个 agent 只有渐识渐行的工具。开头那段是 JSON 的写法，YAML 也认。 */
 const agentFile = (system: string, url: string, given: Tool[], wide?: Wide) => `---
 ${JSON.stringify({
     name: "jianshi", description: "jianshi", mainAgent: true, subagent: false,
-    // 自带的工具和说明都不要。放开时多一个搜索：它是请 Google 的服务器去搜，不从这台电脑上连网站（用假的 Gemini 看过它发出去的请求）。
+    // 自带的工具和说明都不要。能上网时多一个搜索：它是请 Google 的服务器去搜，不从这台电脑上连网站（用假的 Gemini 看过它发出去的请求）。
     tools: wide ? ["search_web"] : [], excludeDefaultComponents: true,
     mcpServers: [{
       name: "jianshi", serverUrl: url,
@@ -98,7 +98,7 @@ export interface GeminiWork {
   thread?: Thread;
   /** 看网页的工具；这次不能看就没有。 */
   eyes?: Toolbox;
-  /** “放开干活”打开时才有。 */
+  /** 能上网时才有。 */
   wide?: Wide;
   signal: AbortSignal;
   onStep: (step: Step) => void;

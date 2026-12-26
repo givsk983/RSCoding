@@ -745,8 +745,8 @@ export interface Turn {
   online?: boolean;
   /** 这一次 Claude 用的是自带的工具和保护。 */
   own?: boolean;
-  /** 用户中途关掉了上网的开关，停下来之后自动接着做的。true 是关了“放开干活”，网断了；kept 是关了它、但还能上网；gpt 是关了“GPT 动手时能上网”。 */
-  shut?: true | "kept" | "gpt";
+  /** 用户中途关掉了上网的开关，停下来之后自动接着做的。true 是关了“放开干活”，网断了；kept 是关了它、但还能上网；gpt、gemini 是关了“GPT 动手时能上网”，或者 Gemini 的那一个。 */
+  shut?: true | "kept" | "gpt" | "gemini";
 }
 
 export interface Job {

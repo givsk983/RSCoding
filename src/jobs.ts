@@ -70,8 +70,10 @@ export function workers(): Model[] {
 export const claudeOwn = () => getSetting("claude_hands") !== "ours";
 export const setClaudeOwn = (on: boolean) => setSetting("claude_hands", on ? "own" : "ours");
 
-/** GPT 动手时能不能上网。2026-12-26 用户同意默认能上，在“设置”里能关。 */
-export const gptOnline = () => getSetting("gpt_online") !== "off";
+/** 平时动手就能上网的两家，和它们的开关存在哪个名字下。2026-12-26 用户先后同意 GPT、Gemini 默认能上，在“设置”里能分别关。 */
+const NET = { chatgpt: "gpt", gemini: "gemini" } as const;
+const isOnline = (provider?: Provider) => (provider === "chatgpt" || provider === "gemini") && getSetting(`${NET[provider]}_online`) !== "off";
+export const onlineState = () => ({ chatgpt: isOnline("chatgpt"), gemini: isOnline("gemini") });
 
 /** GPT 为什么不在能动手的里面：没登录，或者没有 Codex。 */
 export const noGpt = () => (!availability().chatgpt ? "login" : findCodex() ? null : "codex");
@@ -411,7 +413,7 @@ const wasHeard = ({ heard, model, summary, question, wants }: Turn) => Boolean(h
 async function widen(job: Job, running: Live, provider: Provider): Promise<(Wide & { close: () => void }) | undefined> {
   const { id, folder, turns } = job;
   const kit = isWide(folder);
-  if (!kit && !(provider === "chatgpt" && gptOnline())) return undefined;
+  if (!kit && !isOnline(provider)) return undefined;
   running.reach = kit ? "wide" : "online"; // 马上记下，用户这时关掉开关，也停得到它
   turns.at(-1)![running.reach] = true;
   if (getJob(id)) saveJob(job);
@@ -425,7 +427,7 @@ async function widen(job: Job, running: Live, provider: Provider): Promise<(Wide
 }
 
 /** 给这个项目准备的文件夹还要不要留着：开关开着，而且项目还在用。 */
-const keepsFolder = (folder: string) => isWide(folder) || (gptOnline() && folderInUse(folder));
+const keepsFolder = (folder: string) => isWide(folder) || ((isOnline("chatgpt") || isOnline("gemini")) && folderInUse(folder));
 
 /** 没有哪件事在用、也不用留着，就把给这个项目准备的文件夹删掉。 */
 const tidyKeep = (folder: string) => inTurn(folder, async () => {
@@ -447,17 +449,17 @@ export function setWide(folder: string, on: boolean): void {
   if (on) checkFolder(folder);
   saveWide(folder, on);
   if (!on) {
-    shut(({ reach }, job) => (reach !== "wide" || job?.folder !== folder ? undefined : providerOf(job.model) === "chatgpt" && gptOnline() ? "kept" : true));
+    shut(({ reach }, job) => (reach !== "wide" || job?.folder !== folder ? undefined : isOnline(providerOf(job.model)) ? "kept" : true));
     void tidyKeep(folder);
   }
   projectChanged(folder);
 }
 
-/** 用户打开或关掉“GPT 动手时能上网”。打开“放开干活”的项目不看它。 */
-export function setGptOnline(on: boolean): void {
-  setSetting("gpt_online", on ? "on" : "off");
+/** 用户打开或关掉“GPT 动手时能上网”，或者 Gemini 的那一个。打开“放开干活”的项目不看它们。 */
+export function setOnline(provider: keyof typeof NET, on: boolean): void {
+  setSetting(`${NET[provider]}_online`, on ? "on" : "off");
   if (on) return;
-  shut(({ reach }, job) => (reach === "online" && !(job && isWide(job.folder)) ? "gpt" : undefined));
+  shut(({ reach }, job) => (reach === "online" && job && providerOf(job.model) === provider && !isWide(job.folder) ? NET[provider] : undefined));
   for (const folder of new Set(listBoards().flatMap(({ id }) => getBoard(id)?.folder ?? []))) void tidyKeep(folder);
 }
 

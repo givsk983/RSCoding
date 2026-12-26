@@ -106,7 +106,7 @@ try {
     return text("dialog");
   };
   const told = await offer();
-  ok(told.includes("它用自己带的工具") && told.includes("要碰副本外面的会停下来问你") && !told.includes("它不能联网"), "派活时照实写着它能做什么", told);
+  ok(told.includes("它用自己带的工具") && !told.includes("要用依赖就直接装") && told.includes("要碰副本外面的会停下来问你") && !told.includes("它不能联网"), "派活时照实写着它能做什么", told);
   await page.load(`${app.O}/?set#settings`);
   const SWITCH = '[...document.querySelectorAll(".setting input")].find((n)=>n.getAttribute("aria-label")==="Claude 用它自带的工具")';
   await until(SWITCH);
@@ -117,14 +117,16 @@ try {
   const before = await offer();
   ok(before.includes("它不能联网") && !before.includes("它用自己带的工具"), "换回以前的，派活时的说明也跟着变", before);
 
-  // ---------- GPT 动手时能上网 ----------
-  const pick = async () => {
+  // ---------- GPT 和 Gemini 动手时能上网 ----------
+  const pick = async (id = "gpt-6.2-sol") => {
     await offer();
-    await run('const s=[...document.querySelectorAll("dialog select")].find((n)=>[...n.options].some((o)=>o.value==="gpt-6.2-sol"));s.value="gpt-6.2-sol";s.dispatchEvent(new Event("change",{bubbles:true}))');
+    await run(`const s=[...document.querySelectorAll("dialog select")].find((n)=>[...n.options].some((o)=>o.value==="${id}"));s.value="${id}";s.dispatchEvent(new Event("change",{bubbles:true}))`);
     return text("dialog");
   };
   const online = await pick();
-  ok(online.includes("它能上网、能自己装依赖，所以有可能把项目里的内容带到网上") && online.includes("GPT 会自己装，不用打开"), "派给 GPT 时，写着它能上网和坏处", online);
+  ok(online.includes("它能上网、能自己装依赖，所以有可能把项目里的内容带到网上") && online.includes("GPT 和 Gemini 会自己装，不用打开"), "派给 GPT 时，写着它能上网和坏处", online);
+  const google = await pick("gemini-4-hydrogen");
+  ok(google.includes("它能上网、能自己装依赖") && google.includes("可能有人工查看"), "派给 Gemini 时，写着它能上网，和 Google 的条款", google);
   await page.load(`${app.O}/?net#settings`);
   const NET = SWITCH.replace("Claude 用它自带的工具", "GPT 动手时能上网");
   await until(NET);
@@ -132,9 +134,12 @@ try {
   ok(await run(`return ${NET}.checked`) === true && ["可能把项目里的内容带到网上", "没有自动审查", "动手前先关掉", "它只能改副本"].every((part) => words.replace("不像 Claude 那样有自动审查", "没有自动审查").includes(part)), "设置里有开关，好处坏处都写了", words);
   await run(`${NET}.click()`);
   await until(`!${NET}.checked&&!${NET}.disabled`);
-  ok((await app.get("/api/state")).gptOnline === false && (await app.get("/api/state")).claudeOwn === false, "能关掉，不碰另一个开关");
+  const after = await app.get("/api/state");
+  ok(after.online.chatgpt === false && after.online.gemini === true && after.claudeOwn === false, "能关掉，不碰另外两个开关");
+  const GOOGLE = NET.replace("GPT 动手时能上网", "Gemini 动手时能上网");
+  ok((await run(`return ${GOOGLE}.closest(".setting").innerText`)).includes("可能有人工查看") && await run(`return ${GOOGLE}.checked`), "Gemini 的开关单独一行");
   const offline = await pick();
-  ok(offline.includes("它不能联网") && !offline.includes("会自己装，不用打开"), "关掉后，派活时的说明也跟着变", offline);
+  ok(offline.includes("它不能联网") && offline.includes("Gemini 会自己装，不用打开") && !offline.includes("GPT 和 Gemini 会自己装"), "关掉后，派活时的说明也跟着变", offline);
   ok(!(await page.seen()).errors.length && !/Error/.test(app.log()), "页面和后台都没有报错", [(await page.seen()).errors, app.log()]);
 } finally {
   await page.close();

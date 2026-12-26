@@ -4,7 +4,7 @@ import { openBench } from "/bench.js";
 import { problemCard, problemKey, renderCrew, updateCrew } from "/crew.js";
 import { ask, errorText, field, openDialog, openForm, textInput } from "/dialog.js";
 import { api, button, el, postJson, readEvents, shortTime } from "/dom.js";
-import { chooseFolder, jobButton, renderJobs, renderVersions, stateOf, updateSteps } from "/jobs.js";
+import { chooseFolder, jobButton, onlineNames, renderJobs, renderVersions, stateOf, updateSteps } from "/jobs.js";
 import { renderMarkdown } from "/markdown.js";
 import { effortFor, modelPicker } from "/models.js";
 import { settingRow, showGeminiHelp } from "/settings.js";
@@ -281,7 +281,7 @@ function renderSetup() {
       rows.push(settingRow(s.overview, s.overviewWhen(shortTime(overview.created_at)), button(s.showOverview, showOverview)));
     }
   }
-  if (folder) rows.push(settingRow(t.wide.title, [t.wide.note, ...(app.gptOnline() ? [t.wide.noteGpt] : []), ...(app.claudeOwn() ? [t.wide.noteOwn] : [])], wideSwitch()));
+  if (folder) rows.push(settingRow(t.wide.title, [t.wide.note, ...(onlineNames(app.online()).length ? [t.wide.noteOnline(onlineNames(app.online()))] : []), ...(app.claudeOwn() ? [t.wide.noteOwn] : [])], wideSwitch()));
   const background = board.background ? el("p", "muted excerpt", board.background) : s.noBackground;
   rows.push(
     settingRow(s.editTitle, background, button(s.edit, editBoard)),
@@ -746,7 +746,7 @@ function pathOf(idea) {
 /** “让 AI 动手”需要的东西。 */
 const context = () => ({
   data,
-  workers: app.workers(), noGpt: app.noGpt(), claudeOwn: app.claudeOwn(), gptOnline: app.gptOnline(),
+  workers: app.workers(), noGpt: app.noGpt(), claudeOwn: app.claudeOwn(), online: app.online(),
   maxRunning: app.maxRunning(),
   modelName,
   act: (path, body = {}) => postJson(`/api/boards/${boardId}/${path}`, body),
