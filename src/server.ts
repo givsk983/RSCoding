@@ -19,7 +19,6 @@ import { lockData } from "./lock.ts";
 import { choose, type Chosen, MAX_SEATS, models, systemPrompt } from "./models.ts";
 import { cleanLooks } from "./overview.ts";
 import { dataDir, publicDir } from "./paths.ts";
-import { cleanCopies } from "./providers/agy-copies.ts";
 import { availability, chat } from "./providers/index.ts";
 import { type ChatMessage, ProviderError } from "./providers/types.ts";
 import { inApp, onQuit, tellShell } from "./shell.ts";
@@ -513,7 +512,6 @@ server.listen(PORT, HOST, () => {
   startAutoExtraction();
   recoverJobs().catch(console.error);
   void cleanLooks();
-  void cleanCopies();
 });
 
 // 退出时先等正在改的项目改完、停掉预览和安装，把写到一半的回答存下来，再停掉还在运行的 Claude Code。

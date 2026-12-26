@@ -1,10 +1,11 @@
 // Antigravity 会把每次对话另存一份，没有开关能关掉。渐识渐行用完就删掉自己产生的那几份，用户自己在 Antigravity 里的对话不碰。
+// 动手时的对话要留着，下次好接着做，等那份副本删掉了再删。
 import { execFile } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dataDir, emptyDir } from "../paths.ts";
+import { dataDir, emptyDir, jobsDir } from "../paths.ts";
 import { cleanEnv, findTool } from "./cli.ts";
 
 /** 还没删掉的编号。写在文件里，中途退出或断电，下次启动接着删。 */
@@ -50,6 +51,21 @@ async function cleanOne(id: string): Promise<void> {
   saveList();
 }
 
+/** 动手时的对话，编号记在那份副本的 gemini/thread.json 里（见 gemini-work.ts）。 */
+export const geminiDir = (jobDir: string) => join(jobDir, "gemini");
+export const threadFile = (jobDir: string) => join(geminiDir(jobDir), "thread.json");
+
+export function readThread(jobDir: string): any {
+  try {
+    return JSON.parse(readFileSync(threadFile(jobDir), "utf8"));
+  } catch {
+    return undefined; // 还没有开始过
+  }
+}
+
+/** 副本还在的那些对话，要留着。 */
+const keptIds = () => new Set(existsSync(jobsDir) ? readdirSync(jobsDir).map((name) => readThread(join(jobsDir, name))?.id) : []);
+
 let queue = Promise.resolve();
 /** 还在进行的对话，不能删。 */
 const inUse = new Set<string>();
@@ -66,7 +82,8 @@ export function noteCopy(id: unknown): void {
 export function cleanCopies(finished?: unknown): Promise<void> {
   if (isId(finished)) inUse.delete(finished);
   queue = queue.then(async () => {
-    for (const id of [...pending]) if (!inUse.has(id)) await cleanOne(id);
+    const kept = keptIds();
+    for (const id of [...pending]) if (!inUse.has(id) && !kept.has(id)) await cleanOne(id);
   }).catch(console.error);
   return queue;
 }

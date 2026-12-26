@@ -35,9 +35,8 @@ const dirOf = (id) => join(app.dir, "jobs", id);
 const state = await app.get("/api/state");
 const gpt = state.workers.filter(({ provider }) => provider === "chatgpt");
 ok(gpt.length === 4 && state.workers.some(({ provider }) => provider === "claude") && state.noGpt === null, "Claude 和 GPT 都能选", state.workers);
-ok(gpt.every(({ efforts }) => !efforts.includes("none")) && !state.workers.some(({ provider }) => provider === "gemini"), "只列能用的档位，不列 Gemini", gpt);
+ok(gpt.every(({ efforts }) => !efforts.includes("none")), "只列能用的档位", gpt);
 ok((await send("x", "gpt-6-luna", "none")).error === "bad_request", "不能用的档位不收");
-ok((await send("x", "gemini-4-hydrogen", "medium")).error === "bad_request", "Gemini 还不能动手");
 
 // ---------- 从头到尾做一件 ----------
 // 真的 GPT（2026-12-25，GPT-6 Luna）写出来的样子：说明是打印出来的，不是注释
@@ -164,7 +163,7 @@ ok(find(three.id).status === "ready", "好了就能接着做", find(three.id).er
 // ---------- 没登录 ----------
 await app.post("/api/chatgpt/signout");
 const out = await app.get("/api/state");
-ok(out.noGpt === "login" && out.workers.length && out.workers.every(({ provider }) => provider === "claude"), "没登录就不列 GPT", out.workers);
+ok(out.noGpt === "login" && out.workers.length && !out.workers.some(({ provider }) => provider === "chatgpt"), "没登录就不列 GPT", out.workers);
 await act(three.id, "continue", { text: "x" });
 await settle(three.id, 3);
 ok(find(three.id).error === "chatgpt_login", "做到一半退出登录，说得清原因", find(three.id).error);

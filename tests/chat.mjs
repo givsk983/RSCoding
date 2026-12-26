@@ -9,7 +9,7 @@ const by=t=>s.ideas.find(i=>i.text===t);ok(s.ideas.length===6,"6 条点子",s.id
 ok(by("合并前让用户看一眼").parent_id===by("自动合并重复点子").id,"三层结构");ok(by("上级不存在").parent_id===null&&by("上级不存在").message_id===null,"坏的上级/来源降级");
 ok(by("点子记录").status==="idea","AI 说的不算拍板");ok(s.messages.every(m=>m.recorded),"已标记");
 const c=a.calls();const agy=c.find(x=>x.tool==="agy"),set=JSON.parse(agy.args[agy.args.indexOf("--settings")+1]);
-ok(set.permissions.deny.length===7&&set.useG1Credits===false&&set.agentMode==="","agy 权限关闭");ok(c.every(x=>!x.env.some(e=>/API_KEY/.test(e))),"密钥不传给程序");
+ok(["read_file","write_file","command","unsandboxed","read_url","execute_url","download_url","mcp"].every(x=>set.permissions.deny.includes(x+"(*)"))&&!set.permissions.allow&&set.toolPermission==="strict"&&set.useG1Credits===false&&set.agentMode==="","agy 权限关闭");ok(c.every(x=>!x.env.some(e=>/API_KEY/.test(e))),"密钥不传给程序");
 const sp=c.find(x=>x.model==="claude-opus-5-6"),inp=JSON.parse(sp.text);ok(inp.discussion.length===1&&inp.discussion[0].speaker==="Claude Sonnet 5.6","后面的人看得到前面的发言",inp.discussion);
 ok(c.find(x=>x.model==="claude-haiku-5-5"),"Haiku 记录");
 // 第二轮：用户拍板

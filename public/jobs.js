@@ -38,7 +38,7 @@ export function workerPicker(context, id = chosenWorker(context).model) {
   const note = el("p", "muted small");
   const explain = (chosen) => {
     const { provider } = context.workers.find((one) => one.id === chosen);
-    note.textContent = s.privacy(t.companies[provider], s.plans[provider]) + (context.noGpt ? s.noGpt[context.noGpt] : "");
+    note.textContent = s.privacy(t.companies[provider], s.plans[provider]) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
   };
   const picker = modelPicker({
     models: context.workers, place: "work", id,

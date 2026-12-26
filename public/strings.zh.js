@@ -219,7 +219,8 @@ export default {
     extra: "补充要求（可以不写）",
     extraPlaceholder: "例如：按钮放在右上角；先做最简单的版本就行。",
     worker: "谁来做",
-    plans: { claude: "Claude 订阅", chatgpt: "ChatGPT 套餐" },
+    plans: { claude: "Claude 订阅", chatgpt: "ChatGPT 套餐", gemini: "Google 套餐" },
+    geminiPrivacy: "按 Google 的条款，这些内容可能用于改进它的产品，也可能有人工查看。",
     noGpt: {
       login: "想让 GPT 来做，先到“设置”里登录 ChatGPT。",
       codex: "想让 GPT 来做，先装 ChatGPT 的 Mac app，动手要用的 Codex 在它里面。",
@@ -377,7 +378,7 @@ export default {
     gemini_missing: "没找到 Antigravity，请先按“怎么接上”里的步骤安装。",
     gemini_login: "Antigravity 还没登录，或登录已过期。请打开“终端”，运行 ~/.local/bin/agy login。",
     gemini_limit: "Google 套餐的用量暂时用完了，等额度恢复。",
-    gemini_failed: "Gemini 没能回答。",
+    gemini_failed: "Gemini 没有给出结果。",
     gemini_image: "Gemini 暂时看不了图片。请换成 Claude 或 GPT，再点“重新回答”。",
     gemini_tool: "Gemini 想动用工具，已经让它停下了，没有让它继续。可以再试一次。",
     no_seats: "选中的 AI 现在都用不了，请换一位。",

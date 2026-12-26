@@ -10,12 +10,14 @@ import {
 } from "./db.ts";
 import { clearCache } from "./deps.ts";
 import { emit } from "./events.ts";
-import { type Chosen, type Effort, type Model, models } from "./models.ts";
+import { type Chosen, type Effort, type Model, models, type Provider } from "./models.ts";
 import { jobsDir, sourceDir } from "./paths.ts";
 import { collector, reportGuide } from "./problems.ts";
+import { cleanCopies } from "./providers/agy-copies.ts";
 import { type Step, workWithClaude } from "./providers/claude.ts";
 import { forgetSession, lastSession, newSession, removeSessions } from "./providers/claude-sessions.ts";
-import { findCodex, forgetThread, lastThread, workWithCodex } from "./providers/codex.ts";
+import { type CodexRequest, findCodex, forgetThread, lastThread, workWithCodex } from "./providers/codex.ts";
+import { forgetGeminiThread, lastGeminiThread, workWithGemini } from "./providers/gemini-work.ts";
 import { availability } from "./providers/index.ts";
 import { ProviderError } from "./providers/types.ts";
 import { askGuide, takeQuestion } from "./questions.ts";
@@ -34,10 +36,10 @@ export const MAX_RUNNING = 3;
 
 const providerOf = (id: string) => models.find((model) => model.id === id)?.provider;
 
-/** 现在能动手的模型。Gemini 还不行：它的限制没有逐项试过。一家都没接上时列出 Claude，动手时再说明缺什么。 */
+/** 现在能动手的模型。一家都没接上时列出 Claude，动手时再说明缺什么。 */
 export function workers(): Model[] {
   const ready = availability();
-  const usable = models.filter(({ provider }) => (provider === "claude" ? ready.claude : provider === "chatgpt" && ready.chatgpt && findCodex()))
+  const usable = models.filter(({ provider }) => ready[provider] && (provider !== "chatgpt" || findCodex()))
     .map((model) => ({ ...model, efforts: model.efforts.filter((effort) => effort !== "none") })); // Codex 没有“不思考”这一档
   return usable.length ? usable : models.filter(({ provider }) => provider === "claude");
 }
@@ -113,11 +115,12 @@ export const questionOf = ({ status, turns }: Job) => (status === "stopped" ? tu
 const jobDir = (id: string) => join(jobsDir, id);
 const copyOf = (id: string) => join(jobDir(id), "work");
 
-/** 先停掉里面在跑的安装和预览，再删掉副本，和 Claude Code 为它存的对话。 */
+/** 先停掉里面在跑的安装和预览，再删掉副本，和 Claude Code、Antigravity 为它存的对话。 */
 async function removeCopy(id: string): Promise<void> {
   await forgetTryout(id);
   await removeSessions(jobDir(id));
   await rm(jobDir(id), { recursive: true, force: true, maxRetries: 5 });
+  void cleanCopies();
 }
 
 /** 页面要显示的任务。self：改的是渐识渐行自己，采用后要重新打包安装。tryout：装依赖和预览。asking：在等用户回答的问题。 */
@@ -157,6 +160,22 @@ async function prepare(job: Job): Promise<boolean> {
   return last.merge.length > 0;
 }
 
+/** 每一家怎么动手。last 是上次的对话，没有或者接不上就是 undefined；run 没给 last 就是新的一段；forget 是不再接上次的。 */
+const hands: { [P in Provider]: {
+  last: (dir: string) => any;
+  run: (request: Omit<CodexRequest, "thread">, last?: any) => Promise<string>;
+  forget: (dir: string) => void;
+} } = {
+  claude: {
+    last: lastSession,
+    run: ({ jobDir: dir, ...request }, last) =>
+      workWithClaude({ ...request, mode: "work", cwd: join(dir, "work"), session: { id: last ?? newSession(dir), resume: Boolean(last) } }),
+    forget: forgetSession,
+  },
+  chatgpt: { last: (dir) => lastThread(dir, workerPrompt), run: (request, thread) => workWithCodex({ ...request, thread }), forget: forgetThread },
+  gemini: { last: (dir) => lastGeminiThread(dir, workerPrompt), run: (request, thread) => workWithGemini({ ...request, thread }), forget: forgetGeminiThread },
+};
+
 /** 让 AI 动手，返回它最后说的话。之前做过的，在原来那段对话里接着做；那段对话找不到了，就从头交代一遍。 */
 async function work(job: Job, { abort, steps }: Live, onText: (text: string) => void): Promise<string> {
   const { id, title: task, note, turns } = job;
@@ -170,33 +189,28 @@ async function work(job: Job, { abort, steps }: Live, onText: (text: string) => 
     ...(isInstalled(id) && { installed: true }), ...(others.length && { others }), ...(known.length && { known }), ...(merge && { merge }),
   };
   const common = {
-    model: job.model, effort: job.effort as Effort, system: workerPrompt, signal: abort.signal, onText,
+    model: job.model, effort: job.effort as Effort, system: workerPrompt, jobDir: dir, signal: abort.signal, onText,
     onStep: (step: Step) => {
       steps.push(step);
       if (steps.length > MAX_STEPS) steps.shift();
       emit(job.board_id, { type: "step", id, steps });
     },
   };
-  const isGpt = providerOf(job.model) === "chatgpt";
-  /** last 是上次那段对话，给了就接着它做。 */
-  const run = (input: object, last?: string) => (isGpt
-    ? workWithCodex({ ...common, input, jobDir: dir, thread: last })
-    : workWithClaude({ ...common, input, mode: "work", cwd: copyOf(id), session: { id: last ?? newSession(dir), resume: Boolean(last) } }));
-
-  const last = before && (isGpt ? lastThread(dir, workerPrompt) : lastSession(dir));
+  const hand = hands[providerOf(job.model) ?? "claude"];
+  const last = before && hand.last(dir);
   if (last) {
     try {
-      return await run({
+      return await hand.run({ ...common, input: {
         request, ...(before.question && { answering: before.question.text }), ...(!before.question && !before.summary && { interrupted: true }), ...now,
-      }, last);
+      } }, last);
     } catch (error) {
       if (!(error instanceof ProviderError) || error.code !== "session_missing") throw error;
     }
   }
   const earlier = turns.slice(0, -1).map(({ request, summary, question }) => ({ request, summary, ...(question && { asked: question.text }) }));
-  return run({
+  return hand.run({ ...common, input: {
     task, note, request, project: board.topic, background: board.background, ...(earlier.length && { earlier }), ...now,
-  });
+  } });
 }
 
 async function perform(id: string): Promise<void> {
@@ -389,8 +403,7 @@ export async function actOnJob(job: Job, action: string, request: string, { agre
     return continueJob(next, request, () => {
       // 换了一家，原来那段对话就接不上了，把之前的要求和总结重新交代一遍。
       if (providerOf(next.model) === providerOf(job.model)) return;
-      forgetSession(jobDir(job.id));
-      forgetThread(jobDir(job.id));
+      for (const { forget } of Object.values(hands)) forget(jobDir(job.id));
     }, action === "merge");
   }
   if (action === "install" || action === "preview") {
@@ -470,4 +483,5 @@ export async function recoverJobs(): Promise<void> {
     await rm(join(jobsDir, name, ...(ids.has(name) ? ["show"] : [])), { recursive: true, force: true });
   }
   if (!ids.size) await clearCache();
+  void cleanCopies(); // 放在最后：没人要的副本删掉了，它的对话才能删
 }
