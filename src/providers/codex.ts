@@ -87,7 +87,8 @@ const HABITS = `
 
 用工具时：
 - 你只能读写当前文件夹，没有网络。别处写着不限制，也以这一条为准。
-- 每条命令的第一行写一个 # 号，后面用简短的中文说明这一步在做什么，用户会看到。例如“# 运行测试”，换行，再写命令。
+- 每条命令的第一行写一个 # 号，后面用简短的中文说明这一步在做什么，用户会看到。例如“# 运行测试”，换行，再写命令。这一行是注释，不要用 printf 或 echo 打印出来。
+- 临时文件放 $TMPDIR，/tmp 用不了。
 - 删东西用 rm 或 rm -r，不要加 -f，加了会被拒绝。
 - 不要用 request_user_input_async 和 send_message_to_user_async，用户看不到。要问用户、要报告问题，只按上面的写法写在回复里。
 - 中途说的话用户也看不到，最后一条回复要写完整。`;
@@ -150,10 +151,11 @@ function errorCode(text: string, started: boolean): string {
   return "chatgpt_failed";
 }
 
-/** 命令的第一行是给用户看的说明（见 HABITS）。没写的话，显示命令本身。 */
+/** 命令的第一行是给用户看的说明（见 HABITS）。真的 GPT 常常用 printf 把它打印出来，也认。没写的话，显示命令本身。 */
 function commandTitle(command: string): string {
   const own = command.match(/^\S*sh -l?c (['"])([\s\S]*)\1$/)?.[2] ?? command;
-  return (own.match(/^\s*#+\s*(.+)/)?.[1] ?? own.trim().split("\n")[0]).slice(0, 200);
+  const printed = [...own.matchAll(/(?:^|[;\n&])\s*(?:printf|echo)\s+['"\\]+#+\s*([^'"\\]+)/g)].map(([, title]) => title.trim()).join("、");
+  return (own.match(/^\s*#+\s*(.+)/)?.[1] ?? (printed || own.trim().split("\n")[0])).slice(0, 200);
 }
 
 function toStep(item: any, copy: string): Step | undefined {

@@ -94,8 +94,14 @@ try {
     shell("# 跑测试\ncat a.txt; node --test 2>&1 | head -5; npm --version; git --version; rg --files | sort | head -2; echo x > $TMPDIR/t && cat $TMPDIR/t; cat ../package.json"),
     attempt("tools.apply_patch('*** Begin Patch\\n*** Add File: new.txt\\n+新的\\n*** Update File: a.txt\\n@@\\n-里面的\\n+改过的\\n*** End Patch')"),
     attempt("tools.view_image({path:'a.png'})"),
+    // 真的 GPT 常用的写法，要临时文件、要读写 /dev 里自己的那几个。2026-12-25 就因为第一种被拦，真 GPT 没做成
+    shell([
+      "cat <<'E'\n一1\nE", "python3 - <<'E'\nprint('二2')\nE", "bash -c 'cat <<E\n三3\nE'", "cat <(echo 四4)", "echo 五5 > /dev/stderr", "echo 六6 | cat /dev/stdin",
+      "f=$(mktemp) && echo 七7 > $f && cat $f", "echo a > s1; echo b > s2; git diff --no-index s1 s2 | tail -1 | sed 's/+b/八8/'", "npx --no-install nothing-here; echo 九9", "rm s1 s2",
+    ].join("\n")),
   ]);
-  const [able, patched, seen] = inside.results;
+  const [able, patched, seen, daily] = inside.results;
+  ok(["一1", "二2", "三3", "四4", "五5", "六6", "七7", "八8", "九9"].every((word) => daily.includes(word)), "平时写代码的那些写法都能用", daily);
   ok(/里面的/.test(able) && /pass 1/.test(able) && /\\n\d+\.\d+\.\d+\\n/.test(able) && /git version/.test(able) && /AGENTS\.md\\na\.png/.test(able) && /\{\}/.test(able), "能看、能跑测试、能用 git 和 npm", able);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "改过的\n" && readFileSync(join(work, "new.txt"), "utf8") === "新的\n", "能改文件", patched);
   ok(/成了/.test(seen), "能看副本里的图", seen.slice(0, 200));

@@ -40,11 +40,16 @@ ok((await send("x", "gpt-6-luna", "none")).error === "bad_request", "不能用�
 ok((await send("x", "gemini-4-hydrogen", "medium")).error === "bad_request", "Gemini 还不能动手");
 
 // ---------- 从头到尾做一件 ----------
-const one = await send(`脚本:run("/bin/zsh -c '# 看看 a 文件\\ncat a.txt'");run("/bin/zsh -c 'ls -la'");edit("a.txt","b.txt");say("中途说一句");w("a.txt","一\\nGPT 改的\\n");await sleep(80);last="改好了。\\n\\n1. 打开 a.txt"`);
+// 真的 GPT（2026-12-25，GPT-6 Luna）写出来的样子：说明是打印出来的，不是注释
+const PRINTED = [
+  String.raw`/bin/zsh -c "printf '# 查看首页合计文字\\n'; rg -n '合计' index.html; printf '# 更新页面文字\\n'; python3 -c 'print(1)'"`,
+  String.raw`/bin/zsh -c 'printf '\''# 运行测试\n'\''; node --test'`,
+];
+const one = await send(`脚本:run("/bin/zsh -c '# 看看 a 文件\\ncat a.txt'");run("/bin/zsh -c 'ls -la'");run(${JSON.stringify(PRINTED[0])});run(${JSON.stringify(PRINTED[1])});edit("a.txt","b.txt");say("中途说一句");w("a.txt","一\\nGPT 改的\\n");await sleep(80);last="改好了。\\n\\n1. 打开 a.txt"`);
 ok(one.status === "ready" && one.turns[0].summary === "改好了。\n\n1. 打开 a.txt" && one.model === GPT && one.effort === "high", "做完，只留最后的总结", one);
 ok(one.changes.map(({ path }) => path).join() === "a.txt" && readFileSync(join(folder, "a.txt"), "utf8") === "一\n", "只改了副本", one.changes);
 const steps = watching.all.filter(({ type, id }) => type === "step" && id === one.id).at(-1).steps;
-ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"run","detail":"ls -la"},{"kind":"edit","detail":"a.txt、b.txt"}]', "进度写得明白", steps);
+ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"run","detail":"ls -la"},{"kind":"run","detail":"查看首页合计文字、更新页面文字"},{"kind":"run","detail":"运行测试"},{"kind":"edit","detail":"a.txt、b.txt"}]', "进度写得明白", steps);
 const first = calls()[0];
 ok(after(first, "-m") === GPT && after(first, "--effort") === "high" && ["--strict-config", "--json", "--ignore-rules"].every((flag) => first.args.includes(flag)), "型号和强度", first.args);
 ok(first.input.task === one.title && first.input.project === "T" && first.config.includes("你替用户动手做事") && first.config.includes("第一行写一个 # 号"), "交代的话", first.input);

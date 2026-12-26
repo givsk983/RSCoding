@@ -74,6 +74,7 @@ const PREVIEW_RULES = `
  * 不许写 .git，是因为用户在“终端”里打开副本时，git 会照里面的设置去运行程序。
  * 网络只放开一个端口，那里是渐识渐行自己的转接（见 providers/codex.ts），再由它去连 OpenAI。
  * 用 Codex 自带的沙盒不行：2026-12-25 试过，它里面的命令能读到别的程序的环境变量。系统也不许两层沙盒套着用。
+ * /dev/fd 那几条是程序自己手里已经打开的东西，写命令时常用，不通到别处。
  * cfprefs 那几条是 Codex 启动时非要看一眼公司有没有统一管理它，只放开它自己的那一份设置。
  */
 const CODEX_RULES = `
@@ -83,6 +84,7 @@ const CODEX_RULES = `
 (allow file-read* file-write* (subpath (param "HOME")))
 (deny file-write-unlink file-write-create (literal (param "HOME")))
 (deny file-write* (literal (param "CONFIG")) (subpath (param "GIT")))
+(allow file-read* file-write* (subpath "/dev/fd") (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr"))
 (allow mach-lookup (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.cfprefsd.agent"))
 (allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
 (allow user-preference-read (preference-domain "com.openai.codex"))
@@ -296,6 +298,10 @@ export function boxCodex({ file, args, copy, home, temp, bin, port }: Boxed) {
     env: {
       PATH: [bin, join(cli, "codex-path"), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       HOME: home, CODEX_HOME: home, TMPDIR: temp, LANG: "zh_CN.UTF-8", JIANSHI_RUN: id,
+      // zsh 遇到 <<EOF 这种写法要建临时文件，它不看 TMPDIR，默认放 /tmp。真的 GPT 常这么写。
+      TMPPREFIX: join(temp, "zsh"),
+      GIT_CEILING_DIRECTORIES: dirname(copy), // 只在副本里找 git 仓库，再往上不许读，会报错
+      npm_config_offline: "true", npm_config_update_notifier: "false", // 没有网络，不用等它一次次重连
     },
     clean: () => sweep(id, (folder) => folder.startsWith(temp)),
   };
