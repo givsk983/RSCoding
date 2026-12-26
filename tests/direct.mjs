@@ -88,6 +88,21 @@ ok((await app.get(B)).ideas.find(({ id }) => id === ideaId).status === "doing", 
 await task.act("discard");
 ok((await app.get(B)).ideas.find(({ id }) => id === ideaId).status === "done" && inProject("a.txt") === "一", "后来这次不要了，待办还是做完了");
 
+// ---------- 采用之后，从历史版本退回 ----------
+const kept = await work('w("d.txt","一");last="加了 d。"');
+await kept.act("apply");
+const { versions } = await app.get(B);
+ok(await (await app.post(`${B}/versions/${versions[1].id}/restore`)).json().then(({ error }) => !error) && !existsSync(join(folder, "d.txt")), "退回到采用之前，文件没了");
+const left = (await app.get(B)).jobs.find(({ id }) => id === kept.id);
+ok(left?.status === "applied" && left.turns[0].restored === true && left.changes.length === 1 && left.turns[0].summary === "加了 d。", "这件事和说过的话都还在，看得到当时改了什么", left);
+ok((await side()).jobs.some(({ id, state }) => id === kept.id && state === "applied"), "左栏也还在");
+await kept.act("continue", { text: '再做一次 脚本:last=String(ex("d.txt"));w("d.txt","二")' });
+await kept.until(({ status, turns }) => status === "ready" && turns.length === 2);
+ok(kept.job().turns[1].summary === "false" && /后来又把项目退回到了以前的版本/.test(JSON.parse(heard().text).notice), "还能接着说：从退回后的样子开始，也告诉了 AI", [kept.job().turns, JSON.parse(heard().text).notice]);
+ok(await kept.act("apply") === null && inProject("d.txt") === "二" && !kept.job().turns[1].restored, "再采用就又进项目");
+ok(await kept.act("undo") === null && !existsSync(join(folder, "d.txt")), "这一次能照常退回");
+await kept.act("discard");
+
 // ---------- 文件夹不见了 ----------
 const last = await work('w("c.txt","一")');
 await last.act("apply");

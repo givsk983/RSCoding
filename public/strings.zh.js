@@ -296,7 +296,7 @@ export default {
     goBack: "退回到这里",
     alreadyThere: "项目现在就是这个样子，不用退回。",
     backTitle: (time) => `退回到 ${time}？`,
-    backNote: (n) => `会改动 ${n} 个文件，如下。现在的样子会先存成一个版本，后悔了还能换回来。待办的状态不会跟着变，已经采用的那些事会从左边收起。`,
+    backNote: (n) => `会改动 ${n} 个文件，如下。现在的样子会先存成一个版本，后悔了还能换回来。待办的状态不会跟着变，和 AI 的对话也都留着。`,
     backPending: (n) => `还有 ${n} 件没处理完的事不受影响。之后采用它们时，会和退回后的样子合到一起，合不上会告诉你。`,
     backKinds: { added: "会恢复", modified: "会变回去", deleted: "会删除" },
     more: (n) => `还有 ${n} 个`,
@@ -391,7 +391,7 @@ export default {
     },
     opened: {
       title: "项目现在的样子",
-      note: "采用过的都在里面。会另外复制一份来运行，你的项目文件夹不动。",
+      note: "就是项目文件夹现在的内容。会另外复制一份来运行，你的项目文件夹不动。",
       open: "打开项目",
       again: "重新打开",
       look: "打开看看",
@@ -432,6 +432,8 @@ export default {
     undo: "退回",
     dismiss: "收起",
     dismissConfirm: "收起这件事？这段对话和副本会删除，已经采用的改动留在项目里。",
+    dismissRestored: "收起这件事？这段对话和副本会删除，你的项目不受影响。",
+    restored: "采用之后，你从“历史版本”退回过，这次的改动可能已经不在项目里了。想再做，接着说就行。",
   },
   /** “放开干活”，每个项目一个开关。 */
   wide: {
@@ -506,6 +508,8 @@ export default {
     earlier: (n) => `前面还有 ${n} 步`,
     waiting: "还没进你的项目",
     applied: "已采用",
+    appliedBefore: "采用过",
+    restored: "后来从“历史版本”退回过",
     showDiff: "看看改了哪几行",
     frame: "成品预览",
     refresh: "重新打开",

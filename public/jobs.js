@@ -100,6 +100,8 @@ export const renderJobs = (context) => context.data.jobs.map((job) => card(job, 
 
 /** 停下来要装依赖，在等用户点头。理由可能是空的。 */
 export const isWanting = ({ wants }) => typeof wants === "string";
+/** 采用之后，又从历史版本退回过：改动不一定还在项目里，它自己的“退回”也用不了了。 */
+export const isRestored = ({ status, turns }) => status === "applied" && Boolean(turns.at(-1).restored);
 /** 现在怎么样了。停下来问用户的，单独算一种。 */
 export const stateOf = (job) => (job.asking || job.pending || isWanting(job) ? "asking" : job.status);
 
@@ -159,13 +161,13 @@ export function swapWorker(job, context, { text = "", images = [], done = () => 
 
 /** 不要了：连对话和副本一起删，所以先问一句。 */
 export const discardButton = (job, context, className = "link delete") => button(s.discard, async () => {
-  const before = job.turns.some(({ applied }) => applied !== undefined);
+  const before = job.turns.some(({ applied, restored }) => applied !== undefined && !restored);
   if (await ask(s.discardConfirm + (before ? s.discardBefore : ""), s.discard)) operate(job, context, "discard");
 }, className);
 
 /** 已经采用的，收起来：对话和副本也会删掉，所以先问一句。 */
 export const dismissButton = (job, context, className = "") => button(s.dismiss, async () => {
-  if (await ask(s.dismissConfirm, s.dismiss)) operate(job, context, "dismiss");
+  if (await ask(isRestored(job) ? s.dismissRestored : s.dismissConfirm, s.dismiss)) operate(job, context, "dismiss");
 }, className);
 
 /** 做完的，一共用了多久。以前没记时间的是空的。 */
@@ -360,9 +362,10 @@ function card(job, context) {
       if (job.tryout?.way) row.append(go(s.tryout.preview, { preview: true }));
       row.append(go(s.revise, { focus: true }));
     } else {
-      node.append(el("p", "muted", job.self ? s.appliedSelf : s.applied));
+      const back = isRestored(job);
+      node.append(el("p", "muted", back ? s.restored : job.self ? s.appliedSelf : s.applied));
       if (job.overlap.length) node.append(el("p", "muted", s.merged(job.overlap.join("、"))));
-      row.append(...openedButton(context), act("undo", s.undo), dismissButton(job, context));
+      row.append(...openedButton(context), ...(back ? [] : [act("undo", s.undo)]), dismissButton(job, context));
     }
   }
   if (job.status === "ready" || job.status === "stopped") row.append(discardButton(job, context));

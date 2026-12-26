@@ -143,8 +143,10 @@ try {
   ok(Buffer.from(picture, "base64").readUIntBE(0, 3) === 0xffd8ff && !await shown(".bench .drafts img"), "贴的截图送到了 AI 手里，对话里也看得到");
 
   // ---------- 窄窗口 ----------
+  // 换了宽度，页面要过一会儿才收到消息、重新摆好。这里等它收到再点，人点不了那么快。
+  await run('window.turned=0;matchMedia("(min-width: 1021px)").addEventListener("change",()=>{window.turned++})');
   await page.size(820);
-  await until('innerWidth===820');
+  await until('innerWidth===820&&window.turned===1');
   ok(await shown(".bench-talk") && !await shown(".bench-result"), "窗口窄时先看对话");
   await press("打开或收起右边", ".bench");
   ok(!await shown(".bench-talk") && await shown("iframe") && await run("return document.documentElement.scrollWidth<=innerWidth"), "点一下换成看成品，不用左右拖");
@@ -153,7 +155,7 @@ try {
   await press("回到对话", ".bench");
   ok(await shown(".bench-talk") && !await shown(".bench-result"), "再点一下回到对话");
   await page.size(1180);
-  await until('innerWidth===1180');
+  await until('innerWidth===1180&&window.turned===2');
   ok(await shown(".bench-talk") && await shown(".bench-result"), "窗口变宽，两边又都在");
   await press("打开或收起右边", ".bench");
   ok(await shown(".bench-talk") && !await shown(".bench-result"), "宽的时候也能收起右边");

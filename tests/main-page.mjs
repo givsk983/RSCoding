@@ -99,6 +99,22 @@ try {
   ok((await text("dialog")).includes("对话和副本会删除"), "收起之前先问一句");
   await click("取消", "dialog");
 
+  // ---------- 从历史版本退回，对话留着 ----------
+  const { versions } = await app.get(`/api/boards/${board}`);
+  await app.json(`/api/boards/${board}/versions/${versions.at(-1).id}/restore`);
+  await until('document.querySelector(".bench .card")?.innerText.includes("采用过")');
+  ok(readFileSync(join(folder, "a.txt"), "utf8") === "一\n" && (await text(".bench-messages")).includes("又加了一行。") && Boolean(await label("把字改大")), "项目退回去了，对话和左栏那一行都还在");
+  ok((await text(".bench .card")).includes("可能已经不在项目里了") && !await has("退回", ".bench") && await has("收起", ".bench"), "卡片上说清楚，对不上的“退回”不再摆出来", await text(".bench .card"));
+  await type('再来一遍 脚本:w("a.txt","一\\n二\\n三\\n");last="又做了一遍。"', ".bench textarea");
+  await run('document.querySelector(".bench form").requestSubmit()');
+  await until('document.querySelector(".bench-messages").innerText.includes("又做了一遍。")');
+  await state("ready");
+  ok((await text(".bench-messages")).includes("后来从“历史版本”退回过"), "接着说之后，前面那次写着后来退回过", await text(".bench-messages"));
+  await click("采用", ".bench");
+  await state("applied");
+  await until(`${find("退回", ".bench")}.length`);
+  ok(readFileSync(join(folder, "a.txt"), "utf8") === "一\n二\n三\n", "再采用，又进项目，也又能退回");
+
   // ---------- 换个 AI ----------
   await click("新的一件事");
   await until('document.querySelector("#start textarea")?.checkVisibility()');

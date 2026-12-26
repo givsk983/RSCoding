@@ -758,6 +758,8 @@ export interface Turn {
   applied?: number;
   /** 上一次已经采用了，这一次要从项目最新的样子开始。换好了就去掉。 */
   fresh?: true;
+  /** 这一次采用之后，用户从历史版本把项目退回去过，所以它的改动不一定还在项目里。 */
+  restored?: true;
   /** 用户中途关掉了上网的开关，停下来之后自动接着做的。true 是关了“放开干活”，网断了；kept 是关了它、但还能上网；gpt、gemini 是关了“GPT 动手时能上网”，或者 Gemini 的那一个。 */
   shut?: true | "kept" | "gpt" | "gemini";
 }
@@ -795,7 +797,7 @@ const jobStatements = {
   save: db.prepare("UPDATE jobs SET model = ?, effort = ?, status = ?, turns = ?, changes = ?, error = ?, overlap = ? WHERE id = ?"),
   ofIdea: db.prepare("SELECT 1 FROM jobs WHERE idea_id = ? AND status <> 'applied' LIMIT 1"),
   others: db.prepare("SELECT title FROM jobs WHERE folder = ? AND id <> ? AND status IN ('running', 'ready') ORDER BY rowid"),
-  applied: db.prepare("SELECT id FROM jobs WHERE folder = ? AND status = 'applied'"),
+  applied: db.prepare("SELECT * FROM jobs WHERE folder = ? AND status = 'applied'"),
   ids: db.prepare("SELECT id FROM jobs"),
   delete: db.prepare("DELETE FROM jobs WHERE id = ?"),
   interrupted: db.prepare("UPDATE jobs SET status = 'stopped', error = 'interrupted' WHERE status = 'running'"),
@@ -817,8 +819,8 @@ export const isIdeaTaken = (ideaId: string) => jobStatements.ofIdea.get(ideaId) 
 /** 同一个项目里，别的 AI 正在做、或者做完了还没采用的事。 */
 export const listOtherWork = (folder: string, id: string) => jobStatements.others.all(folder, id).map((row) => String(row.title));
 
-/** 这个项目里已经采用、还没收起的任务。 */
-export const listAppliedJobs = (folder: string) => jobStatements.applied.all(folder).map((row) => String(row.id));
+/** 这个项目里已经采用、还没收起的事。 */
+export const listAppliedJobs = (folder: string): Job[] => jobStatements.applied.all(folder).map(toJob);
 export const listJobIds = () => jobStatements.ids.all().map((row) => String(row.id));
 
 export function addJob(job: Pick<Job, "board_id" | "idea_id" | "title" | "note" | "model" | "effort" | "folder" | "turns">): string {

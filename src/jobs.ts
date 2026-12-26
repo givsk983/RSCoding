@@ -595,7 +595,10 @@ async function work(job: Job, running: Live, trouble: string | undefined, onStep
     reach === "usual" ? "现在不能上网，也不能自己装依赖" : `现在能上网、能自己装依赖${reach === "wide" ? "" : "，用不了这台电脑上另外装的开发工具"}`, "，照最新的“环境限制”做。",
   ].join("");
   // 上次的改动已经采用了，这次的副本是重新准备的（见 prepare）。
-  const adopted = turns.slice(Math.max(seen, 0), -1).some(({ applied }) => applied !== undefined) && "用户采用了你之前的改动，已经放进项目。文件夹换成了项目最新的样子，你之前的改动在里面，也可能有别的变化。";
+  const taken = turns.slice(Math.max(seen, 0), -1).findLast(({ applied }) => applied !== undefined);
+  const adopted = taken && (taken.restored
+    ? "用户采用过你之前的改动，后来又把项目退回到了以前的版本，所以你之前的改动可能已经不在里面了。文件夹换成了项目现在的样子，先看清楚再动手。"
+    : "用户采用了你之前的改动，已经放进项目。文件夹换成了项目最新的样子，你之前的改动在里面，也可能有别的变化。");
   const news = [notice, adopted].filter(Boolean).join("\n");
   const about = { ...(trouble && { trouble }), ...(install === "no" && !installed && { declined: true }), ...(news && { notice: news }) };
   /** 做到完。到了次数上限的，接着原来那段对话做：第一次总是接着，之后要上一段真的改了东西才接着。 */
@@ -905,6 +908,9 @@ function checkSame({ id, status }: Job): void {
   if (getJob(id)?.status !== status) throw new ProviderError("job_changed");
 }
 
+/** 采用之后，项目从历史版本退回过：它自己的“退回”对不上了。 */
+const isRestored = (job?: Job) => Boolean(job?.turns.at(-1)?.restored);
+
 /** 项目的文件变了：开着的那一份就旧了。 */
 async function touch(folder: string): Promise<void> {
   if (await projectTouched(folder)) projectChanged(folder);
@@ -933,6 +939,7 @@ async function undo(job: Job): Promise<void> {
   checkFolder(job.folder);
   await changeProject(job.folder, "undo", job.title, async () => {
     checkSame(job);
+    if (isRestored(getJob(job.id))) throw new ProviderError("job_changed"); // 排队的时候，项目刚从历史版本退回
     await undoChanges(job.folder, jobDir(job.id));
     saveJob({ ...job, status: "ready", overlap: [] });
     setProgress(job, "doing");
@@ -959,6 +966,7 @@ export async function actOnJob(
     dismiss: ["applied"], reveal: ["ready", "stopped", "applied"], install: ["ready", "stopped"], preview: ["ready"], close: ["ready", "stopped"],
   };
   if (!allowed[action]?.includes(job.status) || (acting.has(job.id) && !["stop", "say", "answer"].includes(action))) throw new ProviderError("job_changed");
+  if (action === "undo" && isRestored(job)) throw new ProviderError("job_changed");
   // 副本被手动删掉后，没有东西可以采用，也没有东西可以恢复。
   const missing = !existsSync(join(jobDir(job.id), "result")) || (action === "undo" && !canUndo(jobDir(job.id)));
   if (["apply", "merge", "undo", "reveal", "install", "preview"].includes(action) && missing) throw new ProviderError("job_missing");
@@ -1013,7 +1021,7 @@ export async function actOnJob(
     else {
       if (action === "discard") {
         // 之前采用过的那几次还在项目里，不要的只是后来这次。
-        setProgress(job, job.turns.some(({ applied }) => applied !== undefined) ? "done" : "todo");
+        setProgress(job, job.turns.some(({ applied, restored }) => applied !== undefined && !restored) ? "done" : "todo");
         dropProblemsOf(job.id);
       }
       deleteJob(job.id);
@@ -1039,11 +1047,11 @@ export async function goBack(boardId: string, versionId: string, preview: boolea
   if (preview) return previewRestore(version);
   // 正在做的和还没采用的不受影响：它们在自己的副本里，采用时会和退回后的样子合。
   await restore(version);
-  // 已经采用的，“撤销”对不上了，要换回来就再从历史版本里选。先全部收起，再删副本。
-  const ids = listAppliedJobs(version.folder);
-  ids.forEach(deleteJob);
-  await Promise.all(ids.map(removeCopy));
-  changed(boardId);
+  // 已经采用的，对话都留着，还能接着说。只是它们自己的“退回”对不上了，要换回来就再从历史版本里选。
+  const jobs = listAppliedJobs(version.folder);
+  for (const job of jobs) saveJob({ ...job, overlap: [], turns: job.turns.with(-1, { ...job.turns.at(-1)!, restored: true }) });
+  await Promise.all(jobs.map(({ id }) => clearDone(jobDir(id))));
+  for (const id of new Set([boardId, ...jobs.map(({ board_id }) => board_id)])) changed(id); // 别的项目可能也用这个文件夹
   await touch(version.folder);
   return [];
 }

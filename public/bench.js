@@ -4,7 +4,7 @@ import { errorText } from "/dialog.js";
 import { box, button, el, iconButton, setIcon } from "/dom.js";
 import { picture } from "/images.js";
 import {
-  actButton, answerButtons, discardButton, dismissButton, errorOf, installButtons, isWanting, markdown, openedButton, operate, pendingNodes, reasonOf, reportedBy, spentOf, stateOf,
+  actButton, answerButtons, discardButton, dismissButton, errorOf, installButtons, isRestored, isWanting, markdown, openedButton, operate, pendingNodes, reasonOf, reportedBy, spentOf, stateOf,
   stepText, summaryText, swapWorker,
 } from "/jobs.js";
 import { workerPick } from "/pick.js";
@@ -325,6 +325,7 @@ export function openBench(id, { context, back }) {
         } else add(`q${i}`, 0, () => el("p", "question", j.wants));
       } else if (!latest) add(`e${i}`, 0, () => el("p", "bench-event", s.cutOff));
       if (turn.applied !== undefined) add(`d${i}`, turn.applied, () => el("p", "bench-event", s.adopted(turn.applied)));
+      if (turn.applied !== undefined && turn.restored) add(`r${i}`, 0, () => el("p", "bench-event", s.restored));
     });
 
     if (job.saying) {
@@ -332,7 +333,7 @@ export function openBench(id, { context, back }) {
       add("saying", job.saying, () => userNode([], s.saying, [text, pictures && s.pictures(pictures)].filter(Boolean).join("\n")));
     }
     if (["ready", "stopped", "applied"].includes(stateOf(job))) {
-      add(`x${job.turns.length}`, [job.status, job.changes, job.overlap, job.error, job.spent, job.changes.map(({ path }) => numbersOf(job, path))], () => cardOf(job, act));
+      add(`x${job.turns.length}`, [job.status, isRestored(job), job.changes, job.overlap, job.error, job.spent, job.changes.map(({ path }) => numbersOf(job, path))], () => cardOf(job, act));
     }
     const reported = now.data.problems.filter((item) => item.job_id === id && item.status === "open");
     if (reported.length) add("reported", reported, () => box("bench-ask", el("p", "muted", s.reported), ...reportedBy(job, context())));
@@ -356,7 +357,10 @@ export function openBench(id, { context, back }) {
         row.append(el("span", "text", path), ...(kind === "modified" ? [] : [el("span", "faint", j.kinds[kind])]), ...numbers(numbersOf(job, path)));
         return row;
       }), ...(changes.length > MAX_FILES ? [button(j.more(changes.length - MAX_FILES), () => showSide("files"), "file faint")] : []));
-      if (status === "applied") {
+      if (isRestored(job)) {
+        card.append(el("p", "card-note", j.restored));
+        line(s.appliedBefore, dismissButton(job, context(), "pill"));
+      } else if (status === "applied") {
         const notes = [...(job.self ? [j.appliedSelf] : []), ...(overlap.length ? [j.merged(overlap.join("、"))] : [])];
         card.append(...notes.map((text) => el("p", "card-note", text)));
         line(s.applied, dismissButton(job, context(), "pill"), act("undo", j.undo, "pill"));
@@ -433,7 +437,7 @@ export function openBench(id, { context, back }) {
     } else if (again) parts.push(note("doing", "again", statusLine({ doing: "starting" }, s.renewing)));
     else if (running) {
       parts.push(note("running", [framed, watching.has(id)], el("p", framed ? "tryout is-starting" : "muted", framed ? (watching.has(id) ? s.changing : s.old) : s.notYet)));
-    } else if (job.status === "applied") parts.push(note("applied", Boolean(context().data.opened), el("p", "muted", s.inProject), ...openedButton(context())));
+    } else if (job.status === "applied") parts.push(note("applied", [isRestored(job), Boolean(context().data.opened)], el("p", "muted", isRestored(job) ? j.restored : s.inProject), ...openedButton(context())));
     else {
       const key = [job.turns.length, job.tryout, framed, job.changes.length];
       if (error) parts.push(note("error", key, ...errorNotes(id, error, errorText(new Error(error.code)), j.tryout.fix, (text) => write(text))));
