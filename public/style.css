@@ -134,11 +134,17 @@ h1 span:nth-child(odd) { opacity: .38; }
 #corner .icon { width: 18px; height: 18px; }
 
 /* ---------- 装成 Mac app 时的窗口 ---------- */
-/* 没有单独的标题栏：最上面这一条可以拖动窗口，左上角留给红绿灯。 */
-.in-app::before { content: ""; position: fixed; inset: 0 0 auto; height: 44px; -webkit-app-region: drag; }
-.in-app aside { padding-top: 54px; }
+/* 没有单独的标题栏：侧栏最上面、项目和工作台标题那一行可以拖动窗口，左上角留给红绿灯；其他页面最上面空出一条来拖。
+   拖动的地方不能盖住能点的东西：盖住了，点下去会被当成拖窗口，按钮没有反应。 */
+.in-app aside { position: relative; padding-top: 54px; }
+.in-app aside::before { content: ""; position: absolute; inset: 0 0 auto; height: 44px; -webkit-app-region: drag; }
+.in-app:has(#board[hidden])::before { content: ""; position: fixed; inset: 0 0 auto; height: 44px; -webkit-app-region: drag; }
+.in-app :is(#chat, .page) { margin-top: 44px; }
+.in-app #messages { padding-top: 0; }
+.in-app #chat:has(.empty) { padding-bottom: calc(14dvh + 44px); }
+.in-app .page { padding-top: 4px; }
 .in-app :is(.board-head, .bench-head) { -webkit-app-region: drag; }
-.in-app :is(.board-head, .bench-head) button { -webkit-app-region: no-drag; }
+.in-app :is(.board-head, .bench-head) :is(button, a, select, input, summary) { -webkit-app-region: no-drag; }
 
 /* ---------- 聊天 ---------- */
 main { min-width: 0; min-height: 0; }

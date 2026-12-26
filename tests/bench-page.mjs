@@ -38,7 +38,42 @@ const becomes = async (want) => {
   return false;
 };
 
+/** 装成 app 时（窗口最上面能拖动），看得见的按钮和链接，上、中、下都要点得到，不能被别的东西盖住，也不能落在左上角开始的那两条拖动区里。返回点不到的和看过几个。 */
+const covered = () => run(`document.body.classList.add("in-app");const bad=[];let count=0;
+  const strips=[document.body,document.querySelector("aside")].map((n)=>getComputedStyle(n,"::before")).filter((c)=>c.content!=="none"&&c.getPropertyValue("-webkit-app-region")==="drag").map((c)=>[parseFloat(c.width),parseFloat(c.height)]);
+  if(!strips.length)bad.push("没有能拖动窗口的地方");
+  for(const b of document.querySelectorAll("button,a,select,summary")){
+    if(!b.checkVisibility()||b.disabled)continue;
+    let {left,right,top,bottom}=b.getClientRects()[0]??{};const all=bottom-top;
+    for(let n=b.parentElement;n;n=n.parentElement)if(getComputedStyle(n).overflowY!=="visible"){const r=n.getBoundingClientRect();top=Math.max(top,r.top);bottom=Math.min(bottom,r.bottom);left=Math.max(left,r.left);right=Math.min(right,r.right)}
+    if(!(bottom-top>=all*.6&&right-left>4))continue;
+    count++;
+    if(strips.some(([width,height])=>left<width&&top<height-1)){bad.push(b.textContent.trim().slice(0,20)+"在拖动区里");continue}
+    for(const part of [.12,.5,.88]){const hit=document.elementFromPoint((left+right)/2,top+(bottom-top)*part);if(!b.contains(hit)){bad.push(b.textContent.trim().slice(0,20)+"@"+part+":"+(hit?.id||hit?.className||hit?.tagName));break}}
+  }return {bad,count}`);
+const reachable = async (what, least) => { const { bad, count } = await covered(); ok(!bad.length && count >= least, `${what}：按钮从上到下都点得到`, { bad, count }); };
+
 try {
+  // ---------- 窗口最上面的按钮 ----------
+  await page.load(`${app.O}/`);
+  await until('document.querySelector("#open-settings")');
+  await reachable("新对话", 4);
+  // 往下翻到一半时，最上面正好有链接。
+  await run('const m=document.querySelector("#messages");m.innerHTML=Array.from({length:80},(_,i)=>"<article><a href=#x>链接"+i+"</a></article>").join("")');
+  for (const top of [700, 715, 730, 745]) {
+    await run(`document.querySelector("#scroll").scrollTop=${top}`);
+    await reachable(`聊天翻到 ${top}`, 10);
+  }
+  await run('document.querySelector("#open-settings").click()');
+  await until('document.querySelector("#settings button")?.offsetParent');
+  await reachable("设置", 5);
+  await page.load(`${app.O}/?tabs#board/${board}`);
+  await until('document.querySelector(".tabs button")');
+  for (const tab of ["讨论", "思维导图", "待办", "进展", "项目设置"]) {
+    await run(`[...document.querySelectorAll(".tabs button")].find((b)=>b.textContent.startsWith("${tab}")).click()`);
+    await reachable(tab, 9);
+  }
+
   // ---------- 进得来 ----------
   await page.load(`${app.O}/#board/${board}`);
   await until('document.querySelector(".job-title")');
@@ -46,6 +81,8 @@ try {
   await until('document.querySelector(".bench")?.innerText.includes("做好了第一版。")');
   ok(inOrder(await spoken(), ["我先看看。", "看了 1 处 · 改了 1 处", "做好了第一版。"]) && (await text(".bench-messages .user")).startsWith(one.job().title), "点卡片进工作台，对话按先后排，步骤收成一行", await spoken());
   ok((await run("return location.hash")).endsWith(one.id) && await shown(".bench-talk") && await shown(".bench-result"), "网址记得住是哪件事，两边都看得到");
+  await reachable("工作台", 5);
+  await run('document.body.classList.remove("in-app")');
 
   // ---------- 成品 ----------
   await click("预览", ".bench");
