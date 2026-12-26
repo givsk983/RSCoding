@@ -138,7 +138,7 @@ function openWindow() {
     name: "main", windowStatePersistence: true,
     width: 1180, height: 800, minWidth: 820, minHeight: 560,
     title: "渐识渐行", titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 18 },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e0e0e" : "#ffffff",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#181818" : "#ffffff",
     show: false,
   });
   const page = win.webContents;
@@ -188,7 +188,8 @@ const menu = () => Menu.buildFromTemplate([
     { role: "quit", label: "退出渐识渐行" },
   ] },
   { label: "文件", submenu: [
-    { label: "新对话", accelerator: "Cmd+N", click: click("new-chat") },
+    { label: "新的一件事", accelerator: "Cmd+N", click: click("new-work") },
+    { label: "新对话", accelerator: "Alt+Cmd+N", click: click("new-chat") },
     { label: "新项目", accelerator: "Shift+Cmd+N", click: click("new-board") }, line,
     { role: "close", label: "关闭窗口" },
   ] },

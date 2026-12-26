@@ -1,5 +1,5 @@
 // “项目”页面：和几位 AI 轮流讨论，点子记成思维导图和待办（同一份数据的两种看法），
-// 派出去的 AI 做得怎么样在“进展”，文件夹和说明在“项目设置”。点进一件派出去的事，就是它的工作台（bench.js）。
+// 派出去的 AI 做得怎么样在“进展”，文件夹和说明在“项目设置”。每件派出去的事有自己的对话（bench.js），也由这里打开。
 import { openBench } from "/bench.js";
 import { problemCard, problemKey, renderCrew, updateCrew } from "/crew.js";
 import { ask, errorText, field, openDialog, openForm, textInput } from "/dialog.js";
@@ -7,6 +7,7 @@ import { api, button, el, postJson, readEvents, shortTime } from "/dom.js";
 import { chooseFolder, jobButton, onlineNames, renderJobs, renderVersions, stateOf, updateSteps } from "/jobs.js";
 import { renderMarkdown } from "/markdown.js";
 import { effortFor, modelPicker } from "/models.js";
+import { closeMenu } from "/pick.js";
 import { settingRow, showGeminiHelp } from "/settings.js";
 import t from "/strings.zh.js";
 import { renderOpened } from "/tryout.js";
@@ -25,8 +26,8 @@ let ui;             // 页面上要反复更新的部分
 let view = 0;       // 每次换页面加一，让旧的一轮不再更新页面
 let connection;     // 和后台的连接，离开页面时要断开：浏览器对同一地址只能同时开几条
 let sending = false; // 刚按下按钮，在等后台回应
-let bench;          // 打开着的工作台。去了别的标签页也留着，回来时预览还在
-let benchFrom;      // 从哪个标签页进的工作台，“返回”就回到那里
+let bench;          // 打开着的那件事。去了别的标签页也留着，回来时预览还在
+let benchFrom;      // 从哪个标签页进的那件事，点项目名就回到那里
 let expected;       // 刚派出去、后台的消息还没到的那件，到了就打开它
 
 const modelName = (id) => app.models().find((model) => model.id === id)?.name ?? id;
@@ -45,7 +46,7 @@ export function closeBoard() {
   document.querySelector("dialog")?.remove();
 }
 
-/** id 为 null 时显示新建页面。hooks：{ models, workers, maxRunning, maxSeats, signIn, refresh, open, remove } */
+/** id 为 null 时显示新建页面。hooks：{ models, workers, maxRunning, maxSeats, signIn, refresh, open, remove, at }，at 是告诉侧栏现在看的是哪件事。 */
 export async function showBoard(id, hooks) {
   closeBoard();
   app = hooks;
@@ -452,15 +453,17 @@ function build() {
 }
 
 function showTab(tab) {
+  closeMenu();
   page.dataset.tab = tab;
   for (const node of Object.values(ui.tabs)) node.setAttribute("aria-pressed", String(node.dataset.tab === tab));
   // 记在网址里，刷新后还在这一页。
   history.replaceState(null, "", `#board/${boardId}${tab === "bench" ? `/${bench.id}` : ""}`);
+  app.at(tab === "bench" ? bench.id : null);
 }
 
-// ---------- 工作台 ----------
+// ---------- 一件事的对话 ----------
 
-/** 打开一件事的工作台。more 见 bench.js 的 enter。刚派出去的，等后台说有这件事了再打开。 */
+/** 打开一件事。more 见 bench.js 的 enter。刚派出去的，等后台说有这件事了再打开。 */
 function goToJob(id, more) {
   expected = null;
   if (!data?.board) return;
@@ -472,7 +475,7 @@ function goToJob(id, more) {
     ui.benchPlace.replaceChildren(bench.node);
   }
   showTab("bench");
-  bench.enter({ ...more, backTo: s.tabs[benchFrom] });
+  bench.enter(more);
 }
 
 function renderBench() {
@@ -485,11 +488,16 @@ function renderBench() {
   if (open) showTab("work");
 }
 
-/** 从系统通知、或者刷新页面进来。那件事可能已经收起了，就看“进展”。 */
-export function showWork(job) {
+/** 从侧栏、系统通知进来，或者刷新了页面。那件事可能已经收起了，就看“进展”。 */
+export function showWork(job, more) {
   if (!data?.board) return;
   showTab("work");
-  if (data.jobs.some(({ id }) => id === job)) goToJob(job);
+  if (data.jobs.some(({ id }) => id === job)) goToJob(job, more);
+}
+
+/** 点侧栏上的项目名字：正看着它的一件事时，回到项目自己的页面。 */
+export function leaveWork() {
+  if (data?.board && page.dataset.tab === "bench") showTab("talk");
 }
 
 /** AI 的发言，不算总结。 */
@@ -759,7 +767,7 @@ const context = () => ({
     showTab("work");
     point(ui.opened);
   },
-  /** 只是页面自己记的东西变了，重画“进展”和工作台。 */
+  /** 只是页面自己记的东西变了，重画“进展”和打开着的那件事。 */
   redraw: () => {
     if (!data?.board) return;
     renderProgress();

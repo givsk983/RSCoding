@@ -16,7 +16,7 @@
 //   package.json  空的。Node 会往上层文件夹找它，找到这里就停，不会因为更上层不许读而报错
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -33,6 +33,7 @@ const run = promisify(execFile);
 const MAX_FILES = 20_000;
 const MAX_BYTES = 500_000_000;
 const MAX_DIFF = 200_000;
+const MAX_PEEK = 1_000_000;
 
 // 不复制、也不会改到的文件：依赖、系统杂项、各种 AI 工具自己的设置，以及常见的密钥文件。
 const SKIP = [
@@ -232,6 +233,64 @@ export async function addChange(jobDir: string, changes: Change[], path: string)
   await copy(join(work, path), join(result, path));
   const kind = await fileAt(base, path) ? "modified" : "added";
   return [...rest, { path, kind } satisfies Change].sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/** 看一眼 root 里的一个文件，只为了数行数。不是普通文件、太大、其实在 root 外面的，返回 null；没有这个文件是空文字。 */
+function peek(root: string, path: string): string | null {
+  const file = join(root, path);
+  try {
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > MAX_PEEK || !within(realpathSync(root), realpathSync(file))) return null;
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "" : null;
+  }
+}
+
+/** 从 from 到 to，加了几行、去掉了几行。挪了位置的行不算，所以和逐行对比可能差一点。 */
+export function countLines(from: string, to: string): { add: number; del: number } {
+  const [old, now] = [from, to].map((text) => (text ? text.replace(/\n$/, "").split("\n") : []));
+  const left = new Map<string, number>();
+  for (const line of old) left.set(line, (left.get(line) ?? 0) + 1);
+  let kept = 0;
+  for (const line of now) {
+    const n = left.get(line) ?? 0;
+    if (!n) continue;
+    left.set(line, n - 1);
+    kept++;
+  }
+  return { add: now.length - kept, del: old.length - kept };
+}
+
+/**
+ * 数 AI 每一步改文件时加了几行、去掉几行。三家说“在改哪个文件”的时候，多半还没真的改，所以先记下，之后有动静时再对比。
+ * 从这一次开始时的样子数起：之前改过的在 result，没改过的在 base。
+ */
+export function lineCounter(jobDir: string) {
+  const known = new Map<string, string | null>();
+  const atStart = (path: string) => peek(join(jobDir, existsSync(join(jobDir, "result", path)) ? "result" : "base"), path);
+  let waiting: { step: { add?: number; del?: number }; paths: string[] }[] = [];
+  return {
+    /** 刚说要改这几个文件。 */
+    note: (step: { add?: number; del?: number }, paths: string[]) => { waiting.push({ step, paths }); },
+    /** 看看记下的那几步改好了没有。 */
+    settle: () => {
+      waiting = waiting.filter(({ step, paths }) => {
+        let [add, del] = [0, 0];
+        for (const path of paths) {
+          const before = known.has(path) ? known.get(path)! : atStart(path);
+          const after = peek(join(jobDir, "work"), path);
+          known.set(path, after ?? before);
+          if (before === null || after === null) continue;
+          const lines = countLines(before, after);
+          add += lines.add;
+          del += lines.del;
+        }
+        if (add || del) Object.assign(step, { add, del });
+        return !(add || del);
+      });
+    },
+  };
 }
 
 /** 一个文件改动前后的对比，只留有变化的部分。二进制文件返回空文字。 */

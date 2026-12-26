@@ -575,13 +575,14 @@ export interface IdeaEdit {
 
 const boardStatements = {
   list: db.prepare(`
-    SELECT b.id, b.topic,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'running') AS running,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'ready') AS ready,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND COALESCE(j.turns ->> '$[#-1].question', j.turns ->> '$[#-1].wants') IS NOT NULL) AS asking,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND COALESCE(j.turns ->> '$[#-1].question', j.turns ->> '$[#-1].wants') IS NULL) AS stopped
-    FROM boards b
-    ORDER BY COALESCE((SELECT MAX(m.created_at) FROM board_messages m WHERE m.board_id = b.id), b.created_at) DESC`),
+    SELECT b.id, b.topic, b.folder FROM boards b
+    ORDER BY MAX(b.created_at,
+      COALESCE((SELECT MAX(m.created_at) FROM board_messages m WHERE m.board_id = b.id), ''),
+      COALESCE((SELECT MAX(j.created_at) FROM jobs j WHERE j.board_id = b.id), '')) DESC`),
+  work: db.prepare(`
+    SELECT id, board_id, title, created_at AS at,
+      CASE WHEN status = 'stopped' AND COALESCE(turns ->> '$[#-1].question', turns ->> '$[#-1].wants') IS NOT NULL THEN 'asking' ELSE status END AS state
+    FROM jobs ORDER BY rowid DESC`),
   get: db.prepare("SELECT * FROM boards WHERE id = ?"),
   add: db.prepare("INSERT INTO boards (id, topic, background, created_at) VALUES (?, ?, ?, ?)"),
   update: db.prepare("UPDATE boards SET topic = ?, background = ? WHERE id = ?"),
@@ -602,12 +603,20 @@ const boardStatements = {
   deleteIdea: db.prepare("DELETE FROM ideas WHERE id = ? AND board_id = ?"),
 };
 
-/** 侧栏要显示的：每个项目后面有几个 AI 在忙、几件等用户看、几件在等用户回答、几件停下了。 */
-export type BoardItem = Pick<Board, "id" | "topic"> & { running: number; ready: number; asking: number; stopped: number };
+/** 每一场，最近聊过、派过活的排前面。 */
+export const listBoards = () => boardStatements.list.all() as unknown as Pick<Board, "id" | "topic" | "folder">[];
 
-export function listBoards(): BoardItem[] {
-  return boardStatements.list.all() as unknown as BoardItem[];
+/** 侧栏上的一件事。asking 是停下来在等用户回答。 */
+export interface WorkItem {
+  id: string;
+  board_id: string;
+  title: string;
+  state: Job["status"] | "asking";
+  /** 什么时候派的。 */
+  at: string;
 }
+/** 派出去的每件事，从新到旧。 */
+export const listWork = () => boardStatements.work.all() as unknown as WorkItem[];
 
 export function getBoard(id: string): Board | undefined {
   return boardStatements.get.get(id) as unknown as Board | undefined;
@@ -745,6 +754,10 @@ export interface Turn {
   online?: boolean;
   /** 这一次 Claude 用的是自带的工具和保护。 */
   own?: boolean;
+  /** 这一次做完被采用了，用户又接着说。里面是当时放进项目的文件数。 */
+  applied?: number;
+  /** 上一次已经采用了，这一次要从项目最新的样子开始。换好了就去掉。 */
+  fresh?: true;
   /** 用户中途关掉了上网的开关，停下来之后自动接着做的。true 是关了“放开干活”，网断了；kept 是关了它、但还能上网；gpt、gemini 是关了“GPT 动手时能上网”，或者 Gemini 的那一个。 */
   shut?: true | "kept" | "gpt" | "gemini";
 }

@@ -61,18 +61,18 @@ try {
   ok(offer.includes("这个项目开着“放开干活”，它能上网") && !offer.includes("它不能联网") && !offer.includes("要用依赖就直接装"), "派活时写着它能上网，不再问要不要直接装依赖", offer);
   await click("取消", "dialog");
 
-  // ---------- 工作台 ----------
+  // ---------- 它的对话 ----------
   const one = await work(`${box("curl -s http://site.test/ http://other.test/; curl -s http://local.test/")}tool("WebSearch",{query:"怎么写"});last="查好了。"`);
   await page.load(`${app.O}/?1#board/${board}/${one.id}`);
   await until('document.querySelector(".bench")?.innerText.includes("查好了。")');
   await until('document.querySelector(".bench-messages").innerText.includes("连过")');
-  ok((await text(".bench .facts")).includes("放开干活"), "工作台上写着是放开着做的", await text(".bench .facts"));
-  const row = '[...document.querySelectorAll(".bench-steps")].find((n)=>n.innerText.includes("连过"))';
+  ok((await text(".bench .by")).includes("放开干活"), "对话里写着是放开着做的", await text(".bench .by"));
+  const row = '[...document.querySelectorAll(".bench-sites")].find((n)=>n.innerText.includes("连过"))';
   ok(await run(`return ${row}.querySelector("summary").innerText.trim()`) === "连过 2 个网站 · 拦下 1 个", "收成一行：连过几个、拦下几个", await run(`return ${row}.innerText`));
   await run(`${row}.querySelector("summary").click()`);
   const list = await run(`return ${row}.innerText`);
   ok(["site.test", "other.test", "没让它连：local.test", "搜索是在 AI 公司那边做的"].every((words) => list.includes(words)), "点开看是哪些网站", list);
-  ok((await text(".bench-messages")).includes("在网上搜了 1 次"), "搜索也算一步", await text(".bench-messages"));
+  ok((await text(".bench-messages")).includes("在网上搜了 怎么写"), "搜索也算一步", await text(".bench-messages"));
   await page.size(820);
   ok(await fits(), "窗口窄时也放得下");
   await page.size(1180);
@@ -83,7 +83,8 @@ try {
   await app.post(`${B}/wide`, { on: false });
   await until(`document.querySelector(".bench-messages").innerText.includes("你关掉了“放开干活”，网断了")`);
   await until('document.querySelector(".bench").dataset.state==="ready"');
-  ok(!(await text(".bench .facts")).includes("放开干活") && !(await text(".bench-messages")).includes("放开着做的，没有连过网站\n你关掉"), "关掉后写明断了网，接着做的不再是放开的", await text(".bench .facts"));
+  const last = () => run('return [...document.querySelectorAll(".bench .by")].at(-1).innerText');
+  ok(!(await last()).includes("放开干活") && !(await text(".bench-messages")).includes("放开着做的，没有连过网站\n你关掉"), "关掉后写明断了网，接着做的不再是放开的", await last());
   await run('document.querySelector(".bench .back").click()');
   await until(SWITCH);
   ok(await run(`return ${SWITCH}.checked`) === false, "开关跟着变");

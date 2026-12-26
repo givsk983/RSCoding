@@ -6,8 +6,8 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   addJob, addJobImages, addJobSite, addJobTime, boardsUsing, deleteJob, dropProblemsOf, folderInUse, getBoard, getJob, getJobImage, getSetting, getVersion, type Idea, isIdeaTaken, isWide, type Job,
-  type BoardItem, listAppliedJobs, listBoards, listIdeas, listJobIds, listJobImages, listJobLogs, listJobs, listJobSites, listOtherWork, listProblems, listVersions, listWide, markInterrupted, type Problem,
-  saveJob, saveJobLog, saveWide, setHandledProblems, setIdeaStatus, setProblem, setSetting, type Turn, type Version,
+  listAppliedJobs, listBoards, listIdeas, listJobIds, listJobImages, listJobLogs, listJobs, listJobSites, listOtherWork, listProblems, listVersions, listWide, listWork, markInterrupted, type Problem,
+  saveJob, saveJobLog, saveWide, setHandledProblems, setIdeaStatus, setProblem, setSetting, type Turn, type Version, type WorkItem,
 } from "./db.ts";
 import { clearCache, type Needs, needsOf, noteInstalled } from "./deps.ts";
 import { emit } from "./events.ts";
@@ -32,7 +32,7 @@ import { tellShell } from "./shell.ts";
 import { beginTryout, endTryout, forgetNeeds, forgetTryout, installNow, isInstalled, isInstalling, spotOf, tryoutState } from "./tryout.ts";
 import { changeProject, inTurn, previewRestore, restore } from "./versions.ts";
 import {
-  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, markChanges, moveIn,
+  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, keepLocks, lineCounter, markChanges, moveIn,
   reveal, settled, SPARE, undoChanges,
 } from "./workspace.ts";
 import { cleanKeeps, dropKeep, makeKeep, onlineLimits } from "./wide.ts";
@@ -50,6 +50,8 @@ const MAX_LEGS = 3;
 const MAX_INSTALLS = 3;
 /** 没装成，但 AI 改一改 package.json 就可能好的，让它自己改。其余的（没有网、硬盘满了）停下来告诉用户。 */
 const ITS_OWN_FAULT = ["deps_mismatch", "deps_conflict", "deps_git", "deps_gone", "deps_damaged", "deps_private", "deps_blocked", "deps_failed"];
+/** 直接说的一件事，名字最多这么长。 */
+const MAX_TITLE = 30;
 /** 最多几个 AI 同时动手。再多的话，订阅额度用得太快，用户也看不过来。 */
 export const MAX_RUNNING = 3;
 
@@ -268,12 +270,16 @@ export const jobsState = (boardId: string) => listJobs(boardId).map((job) => {
   };
 });
 
-/** 侧栏上的每个项目。做到一半停下来等用户回答的，算“在问你”，不算“在忙”。 */
-export function boardItems(): BoardItem[] {
-  const waiting = [...live].flatMap(([id, { asks }]) => (asks.length ? [getJob(id)?.board_id] : []));
-  return listBoards().map((board) => {
-    const n = waiting.filter((id) => id === board.id).length;
-    return { ...board, running: board.running - n, asking: board.asking + n };
+/** 侧栏上的每个项目，和派出去的每件事现在怎么样。做到一半停下来等用户回答的，算“在问你”，不算“在忙”。 */
+export function boardItems() {
+  const work = Map.groupBy(listWork(), ({ board_id }) => board_id);
+  return listBoards().map(({ id, topic, folder }) => {
+    const jobs = (work.get(id) ?? []).map(({ board_id, ...job }) => (live.get(job.id)?.asks.length ? { ...job, state: "asking" as const } : job));
+    const count = (state: WorkItem["state"]) => jobs.filter((job) => job.state === state).length;
+    return {
+      id, topic, folder: Boolean(folder), wide: Boolean(folder && isWide(folder)), jobs,
+      running: count("running"), ready: count("ready"), asking: count("asking"), stopped: count("stopped"),
+    };
   });
 }
 
@@ -326,6 +332,16 @@ async function prepare(job: Job): Promise<boolean> {
     await inTurn(job.folder, () => copyProject(job.folder, dir));
     await collectChanges(dir);
     delete last.merge; // 是从头开始的，没有撞车要处理了
+    delete last.fresh;
+    return true;
+  }
+  // 上一次已经采用了：换成项目最新的样子再接着做。装好的依赖和它的对话都留着，换法和“打开项目”一样。
+  if (last.fresh) {
+    await inTurn(job.folder, () => freshen(job.folder, dir, []));
+    await keepLocks(dir);
+    await moveIn(dir);
+    delete last.fresh;
+    if (getJob(job.id)) saveJob(job);
     return true;
   }
   if (!last.merge) return true;
@@ -578,7 +594,10 @@ async function work(job: Job, running: Live, trouble: string | undefined, onStep
     reach === "wide" ? "用户打开了“放开干活”。" : was === "wide" ? "用户关掉了“放开干活”。" : "",
     reach === "usual" ? "现在不能上网，也不能自己装依赖" : `现在能上网、能自己装依赖${reach === "wide" ? "" : "，用不了这台电脑上另外装的开发工具"}`, "，照最新的“环境限制”做。",
   ].join("");
-  const about = { ...(trouble && { trouble }), ...(install === "no" && !installed && { declined: true }), ...(notice && { notice }) };
+  // 上次的改动已经采用了，这次的副本是重新准备的（见 prepare）。
+  const adopted = turns.slice(Math.max(seen, 0), -1).some(({ applied }) => applied !== undefined) && "用户采用了你之前的改动，已经放进项目。文件夹换成了项目最新的样子，你之前的改动在里面，也可能有别的变化。";
+  const news = [notice, adopted].filter(Boolean).join("\n");
+  const about = { ...(trouble && { trouble }), ...(install === "no" && !installed && { declined: true }), ...(news && { notice: news }) };
   /** 做到完。到了次数上限的，接着原来那段对话做：第一次总是接着，之后要上一段真的改了东西才接着。 */
   const toEnd = async (input: object, images: string[], from?: any): Promise<string> => {
     let mark = "";
@@ -652,7 +671,10 @@ async function perform(id: string): Promise<void> {
   const { abort } = running;
   const last = job.turns.at(-1)!;
   const takeProblems = collector(job, () => changed(job.board_id));
+  const lines = lineCounter(jobDir(id));
   const onStep = (step: Step) => {
+    lines.settle();
+    if (step.kind === "edit") lines.note(step, step.detail.split("、"));
     running.steps.push(step);
     trimLog(running.steps);
     emit(job.board_id, { type: "step", id, steps: running.steps });
@@ -702,6 +724,7 @@ async function perform(id: string): Promise<void> {
         last.summary = "";
         error = "merge_unfinished";
       }
+      lines.settle(); // 要在收成果之前数，收了之后就看不出这一次改了什么
       job.changes = await collectChanges(jobDir(id));
     }
   } catch (failure) {
@@ -709,6 +732,7 @@ async function perform(id: string): Promise<void> {
     if (error === "copy_broken") job.changes = []; // 成果跟着副本一起没了
     if (!(failure instanceof ProviderError)) console.error(failure);
   }
+  if (existsSync(jobDir(id))) lines.settle();
   // 最后那段话已经写成总结、问题或者理由了，记录里不再写一遍。
   const { kind, detail } = running.steps.at(-1) ?? {};
   if (kind === "say" && detail === ending && (last.summary || last.question || last.wants !== undefined)) running.steps.pop();
@@ -770,12 +794,28 @@ function checkImages(images: Buffer[], model: string): void {
 }
 
 /** 派一个 AI 从项目现在的样子开始，做一件新的事。agreed 是用户说好了，要用依赖就直接装。 */
-function send(boardId: string, task: Pick<Job, "idea_id" | "title" | "note">, { id: model, effort }: Chosen, request: string, agreed: boolean): string {
+function send(boardId: string, task: Pick<Job, "idea_id" | "title" | "note">, { id: model, effort }: Chosen, request: string, agreed: boolean, images: Buffer[] = []): string {
   const { folder } = getBoard(boardId)!;
   if (!folder) throw new ProviderError("no_folder");
   checkFolder(folder); // 选好之后，文件夹可能被移走了
+  checkImages(images, model);
   checkRoom();
-  return addJob({ ...task, board_id: boardId, model, effort, folder, turns: [{ request, summary: "", model, ...(agreed && { install: "always" as const }) }] });
+  const id = addJob({ ...task, board_id: boardId, model, effort, folder, turns: [{ request, summary: "", model, ...(agreed && { install: "always" as const }) }] });
+  addJobImages(id, 0, images);
+  return id;
+}
+
+/** 用户直接说的一件事，拿他说的第一句当名字，不为起名字多花一次 AI。 */
+function titleOf(request: string): string {
+  const [first = ""] = request.split(/[\n。！？!?；;]/).map((part) => part.trim()).filter(Boolean);
+  return first ? clip(first, MAX_TITLE) + ([...first].length > MAX_TITLE ? "…" : "") : "照图片做";
+}
+
+/** 不用先有待办：用户说一句，直接派出去。返回这件事的编号。 */
+export function startTask(boardId: string, worker: Chosen, request: string, images: Buffer[], agreed: boolean): string {
+  const id = send(boardId, { idea_id: null, title: titleOf(request), note: "" }, worker, request, agreed, images);
+  start(id, boardId);
+  return id;
 }
 
 /** 返回这件事的编号。 */
@@ -833,8 +873,18 @@ function continueJob(job: Job, request: string, { before = () => {}, merge = fal
   const clashes = merge ? [] : last.summary ? undefined : last.merge;
   // 点过头、还没装完就停下的，这次接着装，不用再问。
   const agreed = install ?? (last.summary || last.question || last.wants !== undefined ? undefined : last.install);
-  const turns = [...job.turns, { request, summary: "", model: job.model, ...(clashes && { merge: clashes }), ...(agreed && { install: agreed }), ...(shut && { shut }) }];
-  saveJob({ ...job, status: "running", turns, error: null, overlap: [] });
+  // 已经采用了还接着说的：从项目最新的样子开始，改动从头算。上次的改动已经在项目里，要拿出来就从历史版本退回。
+  const applied = job.status === "applied";
+  if (applied) {
+    checkFolder(job.folder);
+    if (job.idea_id && isIdeaTaken(job.idea_id)) throw new ProviderError("job_pending"); // 同一条待办又派过一次，那一次还没处理完
+  }
+  const fresh = applied || last.fresh;
+  const turns = [...job.turns.with(-1, applied ? { ...last, applied: job.changes.length } : last), {
+    request, summary: "", model: job.model,
+    ...(clashes && { merge: clashes }), ...(agreed && { install: agreed }), ...(shut && { shut }), ...(fresh && { fresh: true as const }),
+  }];
+  saveJob({ ...job, status: "running", turns, error: null, overlap: [], ...(applied && { changes: [] }) });
   addJobImages(job.id, turns.length - 1, images);
   setProgress(job, "doing");
   before();
@@ -905,7 +955,7 @@ export async function actOnJob(
   job: Job, action: string, request: string, { agreed, worker, images = [], answer }: { agreed?: boolean; worker?: Chosen; images?: Buffer[]; answer?: unknown } = {},
 ): Promise<void> {
   const allowed: Record<string, Job["status"][]> = {
-    continue: ["ready", "stopped"], stop: ["running"], say: ["running"], answer: ["running"], apply: ["ready"], merge: ["ready"], undo: ["applied"], discard: ["ready", "stopped"],
+    continue: ["ready", "stopped", "applied"], stop: ["running"], say: ["running"], answer: ["running"], apply: ["ready"], merge: ["ready"], undo: ["applied"], discard: ["ready", "stopped"],
     dismiss: ["applied"], reveal: ["ready", "stopped", "applied"], install: ["ready", "stopped"], preview: ["ready"], close: ["ready", "stopped"],
   };
   if (!allowed[action]?.includes(job.status) || (acting.has(job.id) && !["stop", "say", "answer"].includes(action))) throw new ProviderError("job_changed");
@@ -962,7 +1012,8 @@ export async function actOnJob(
     else if (action === "reveal") await reveal(copyOf(job.id));
     else {
       if (action === "discard") {
-        setProgress(job, "todo");
+        // 之前采用过的那几次还在项目里，不要的只是后来这次。
+        setProgress(job, job.turns.some(({ applied }) => applied !== undefined) ? "done" : "todo");
         dropProblemsOf(job.id);
       }
       deleteJob(job.id);

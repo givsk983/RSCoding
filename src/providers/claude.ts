@@ -139,6 +139,9 @@ export interface Step {
    */
   kind: "read" | "edit" | "run" | "search" | "look" | "more" | "install" | "say" | "visit" | "helper" | "blocked" | "ask" | "reply";
   detail: string;
+  /** 改文件的这一步加了几行、去掉几行。看不出来的没有。 */
+  add?: number;
+  del?: number;
 }
 
 function toStep(name: string, input: Record<string, unknown>, cwd: string): Step {

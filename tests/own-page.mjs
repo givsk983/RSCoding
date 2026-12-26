@@ -35,7 +35,7 @@ try {
   await show(one);
   const card = await text(".bench-ask");
   ok(["放哪边？", "左边", "左边的说明", "右边", "你来定"].every((words) => card.includes(words)), "写着问题、选法和每种的说明", card);
-  ok(/问/.test(await text(".bench .facts")) && await run('return Boolean(document.querySelector(".bench textarea").placeholder.includes("自己的话"))'), "状态写着在问，也提示能打字回答", await text(".bench .facts"));
+  ok(/有件事要问你/.test(await run('return document.querySelector("#lists [aria-current]").getAttribute("aria-label")')) && await run('return Boolean(document.querySelector(".bench textarea").placeholder.includes("自己的话"))'), "左栏写着在问，也提示能打字回答");
   await page.size(420);
   ok(await fits(), "窄窗口里放得下");
   await page.size(1180);
@@ -88,7 +88,7 @@ try {
   const five = await work('await ask(["放哪边？",["左边","右边"]])', undefined, {}, false);
   await five.until(waiting);
   await show(five);
-  await click(await run('return [...document.querySelectorAll(".bench button")].map((b)=>b.textContent.trim()).find((words)=>words.startsWith("停"))'));
+  await run('document.querySelector(".bench .stop").click()');
   await until('document.querySelector(".bench").dataset.state==="stopped"&&!document.querySelector(".bench-ask")');
   ok(true, "问的时候也能停下");
 

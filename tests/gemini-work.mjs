@@ -53,7 +53,7 @@ const one = await send(`脚本:await sh("cat a.txt","看看 a 文件");await r("
 ok(one.status === "ready" && one.turns[0].summary === "改好了。\n\n1. 打开 a.txt" && one.model === GEMINI && one.effort === "high", "做完，只留最后的总结", one);
 ok(one.changes.map(({ path }) => path).sort().join() === "a.txt,新 文件/b.txt" && readFileSync(join(folder, "a.txt"), "utf8") === "一\n", "只改了副本", one.changes);
 const steps = watching.all.filter(({ type, id }) => type === "step" && id === one.id).at(-1).steps;
-ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"read","detail":"a.txt"},{"kind":"say","detail":"中途说一句"},{"kind":"edit","detail":"a.txt"},{"kind":"edit","detail":"新 文件/b.txt"},{"kind":"say","detail":"改好了。\\n\\n1. 打开 a.txt"}]', "进度写得明白，中途说的话也在", steps);
+ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"read","detail":"a.txt"},{"kind":"say","detail":"中途说一句"},{"kind":"edit","detail":"a.txt","add":1,"del":0},{"kind":"edit","detail":"新 文件/b.txt","add":1,"del":0},{"kind":"say","detail":"改好了。\\n\\n1. 打开 a.txt"}]', "进度写得明白，中途说的话也在", steps);
 const [first] = calls();
 const settings = JSON.parse(after(first, "--settings"));
 ok(after(first, "--model") === "gemini-4-hydrogen-high" && first.args.includes("--no-server") && !first.args.some((arg) => /dangerously|auto/.test(arg)), "型号和强度", first.args);

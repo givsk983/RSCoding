@@ -1,4 +1,4 @@
-// 派给 AI 的事：交代任务、“进展”里的卡片、历史版本。每件事自己的一页在 bench.js。
+// 派给 AI 的事：交代任务、“进展”里的卡片、历史版本。每件事的对话和成品在 bench.js。
 import { ask, errorText, field, openDialog, openForm, textInput } from "/dialog.js";
 import { button, el, shortTime } from "/dom.js";
 import { renderMarkdown } from "/markdown.js";
@@ -32,23 +32,24 @@ export function chosenWorker({ workers }) {
   const model = workers.find(({ id }) => id === localStorage.getItem(WORKER_KEY)) ?? workers[0];
   return { model: model.id, effort: effortFor(model, "work") };
 }
+export const keepWorker = (model) => localStorage.setItem(WORKER_KEY, model);
 
-/** 选这一家来做的话，它碰得到哪里、能不能上网（见后台的 wide.ts）。 */
-const reachOf = (provider, { data, claudeOwn, online }) =>
-  (provider === "claude" && claudeOwn ? "own" : data.wide ? "wide" : online[provider] ? "online" : "usual");
+/** 选这个型号来做的话，文件发给谁、用谁的额度、它碰得到哪里、能不能上网（见后台的 wide.ts）。wide 是这个项目开没开“放开干活”。 */
+export function privacyOf(id, { workers, wide, claudeOwn, online, noGpt }) {
+  const { provider } = workers.find((one) => one.id === id);
+  const reach = provider === "claude" && claudeOwn ? "own" : wide ? "wide" : online[provider] ? "online" : "usual";
+  return s.privacy(t.companies[provider], s.plans[provider], reach) + (provider === "gemini" ? s.geminiPrivacy : "") + (noGpt ? s.noGpt[noGpt] : "");
+}
 /** 平时动手就能上网的有哪几家。 */
 export const onlineNames = (online) => Object.keys(online).filter((provider) => online[provider]).map((provider) => t.makers[provider]);
 
 /** 选谁来做，下面写清楚文件会发给谁、用谁的额度。id 是先选中谁，默认是上次选的。value 直接发给后台。 */
 export function workerPicker(context, id = chosenWorker(context).model) {
   const note = el("p", "muted small");
-  const explain = (chosen) => {
-    const { provider } = context.workers.find((one) => one.id === chosen);
-    note.textContent = s.privacy(t.companies[provider], s.plans[provider], reachOf(provider, context)) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
-  };
+  const explain = (chosen) => { note.textContent = privacyOf(chosen, { ...context, wide: context.data.wide }); };
   const picker = modelPicker({
     models: context.workers, place: "work", id,
-    onChange: (chosen) => { localStorage.setItem(WORKER_KEY, chosen.id); explain(chosen.id); },
+    onChange: (chosen) => { keepWorker(chosen.id); explain(chosen.id); },
   });
   const row = el("div", "worker");
   row.append(...picker.nodes);
@@ -115,7 +116,7 @@ const stepRows = (job) => {
 export const updateSteps = (job) =>
   document.querySelector(`[data-job="${job.id}"] .steps`)?.replaceChildren(...stepRows(job));
 
-// ---------- 对一件事的操作，卡片和工作台共用 ----------
+// ---------- 对一件事的操作，卡片和它的对话页共用 ----------
 
 export const errorOf = ({ id, turns }) => (errors.get(id)?.turn === turns.length ? errors.get(id).text : "");
 
@@ -142,7 +143,7 @@ export const actButton = (job, context) => (action, label, className, body) => b
   target.disabled = false;
 }, className);
 
-/** 换一个 AI 接着做。先选中别家的，多半是这一家的额度用完了。text 和 images 是用户在工作台里已经写了的。 */
+/** 换一个 AI 接着做。先选中别家的，多半是这一家的额度用完了。text 和 images 是用户已经写了的。 */
 export function swapWorker(job, context, { text = "", images = [], done = () => {} } = {}) {
   const providerOf = (id) => context.workers.find((one) => one.id === id)?.provider;
   const other = context.workers.find(({ provider }) => provider !== providerOf(job.model));
@@ -156,15 +157,23 @@ export function swapWorker(job, context, { text = "", images = [], done = () => 
   }, s.go);
 }
 
-export const discardButton = (job, context) => button(s.discard, async () => {
-  if (await ask(s.discardConfirm, s.discard)) operate(job, context, "discard");
-}, "link delete");
+/** 不要了：连对话和副本一起删，所以先问一句。 */
+export const discardButton = (job, context, className = "link delete") => button(s.discard, async () => {
+  const before = job.turns.some(({ applied }) => applied !== undefined);
+  if (await ask(s.discardConfirm + (before ? s.discardBefore : ""), s.discard)) operate(job, context, "discard");
+}, className);
+
+/** 已经采用的，收起来：对话和副本也会删掉，所以先问一句。 */
+export const dismissButton = (job, context, className = "") => button(s.dismiss, async () => {
+  if (await ask(s.dismissConfirm, s.dismiss)) operate(job, context, "dismiss");
+}, className);
+
+/** 做完的，一共用了多久。以前没记时间的是空的。 */
+export const spentOf = ({ status, spent }) => ((status === "ready" || status === "applied") && spent !== null ? s.spent(Math.floor(spent / 60_000)) : "");
 
 /** 用哪个型号、现在怎么样、用了多久。 */
-export function factsOf(job, context) {
-  const done = (job.status === "ready" || job.status === "applied") && job.spent !== null;
-  return [context.modelName(job.model), ...(job.turns.at(-1).wide ? [t.wide.title] : []), s.statuses[stateOf(job)], ...(done ? [s.spent(Math.floor(job.spent / 60_000))] : [])].join(" · ");
-}
+const factsOf = (job, context) =>
+  [context.modelName(job.model), job.turns.at(-1).wide && t.wide.title, s.statuses[stateOf(job)], spentOf(job)].filter(Boolean).join(" · ");
 
 /** 停下来的原因。 */
 export const reasonOf = ({ error }) => (error ? errorText(new Error(error)) : s.stoppedByYou);
@@ -308,7 +317,7 @@ function confirmBack(version, changes, context) {
   }, s.goBack);
 }
 
-/** 看个大概，做最要紧的决定。来回说、看成品、看改动，点标题进工作台。 */
+/** 看个大概，做最要紧的决定。来回说、看成品、看改动，点标题进它的对话。 */
 function card(job, context) {
   const node = el("article", `job is-${stateOf(job)}`);
   node.dataset.job = job.id;
@@ -353,7 +362,7 @@ function card(job, context) {
     } else {
       node.append(el("p", "muted", job.self ? s.appliedSelf : s.applied));
       if (job.overlap.length) node.append(el("p", "muted", s.merged(job.overlap.join("、"))));
-      row.append(...openedButton(context), act("undo", s.undo), act("dismiss", s.dismiss));
+      row.append(...openedButton(context), act("undo", s.undo), dismissButton(job, context));
     }
   }
   if (job.status === "ready" || job.status === "stopped") row.append(discardButton(job, context));

@@ -14,7 +14,7 @@ import {
 } from "./db.ts";
 import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
-import { actOnJob, boardItems, claudeOwn, goBack, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, onlineState, openFolder, recoverJobs, setClaudeOwn, setOnline, setWide, startJob, stopJobs, workers } from "./jobs.ts";
+import { actOnJob, boardItems, claudeOwn, goBack, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, onlineState, openFolder, recoverJobs, setClaudeOwn, setOnline, setWide, startJob, startTask, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
 import { closeEyes } from "./look.ts";
 import { choose, type Chosen, extractors, MAX_SEATS, models, systemPrompt } from "./models.ts";
@@ -222,6 +222,11 @@ async function chooseFolder(id: string): Promise<void> {
 async function handleJobs(res: ServerResponse, boardId: string, jobId: string | undefined, action: string | undefined, body: any): Promise<void> {
   const request = readText(body.text, MAX_SPEECH, false);
   if (!jobId) {
+    if (body.idea === undefined) {
+      const images = readImages(body.images ?? []);
+      if (!request && !images.length) throw new HttpError(400, "bad_request");
+      return sendJson(res, 200, { id: startTask(boardId, readWorker(body), request, images, body.install === true) });
+    }
     const idea = listIdeas(boardId).find(({ id }) => id === body.idea);
     if (!idea) throw new HttpError(404, "idea_not_found");
     return sendJson(res, 200, { id: startJob(boardId, idea, readWorker(body), request, body.install === true) });
@@ -489,7 +494,7 @@ async function serveFile(res: ServerResponse, pathname: string): Promise<void> {
   res.writeHead(200, {
     "Content-Type": contentTypes[extname(name)],
     "Cache-Control": "no-cache",
-    // frame-src 只放行这台电脑上的网址，工作台里看成品要用。
+    // frame-src 只放行这台电脑上的网址，看成品要用。
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-src http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
   });

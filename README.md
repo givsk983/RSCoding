@@ -10,6 +10,14 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 
 ## What it can do today
 
+### Just say what you want
+
+- The left side lists your projects and, under each one, every task and its state: working, asking you something, or waiting for you to look.
+- Click **新的一件事** (New task), pick a project and an AI, and write one sentence. The AI starts right away. You do not need to plan or add a to-do first.
+- Each task is one continuous conversation. You see what the AI says, the files it reads and changes, and the commands it runs. You can add a comment, stop it, or switch to a different AI.
+- When it is done, a card lists the changed files with **采用** (Accept) and **不要了** (Discard). After accepting you can keep talking in the same conversation.
+- The right side shows the finished page or the changed lines. You can hide it.
+
 ### Discuss with several AIs
 
 - Seat up to 4 AIs around one project. They speak in turn, see what the others said, and answer or disagree. You can join in at any time.
@@ -20,18 +28,14 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 
 ### Let an AI build it
 
-- Pick a to-do, click **让 AI 做** (Let AI do it), and choose Claude, GPT or Gemini.
+- Start with **新的一件事** (New task), or pick a to-do from a discussion and click **让 AI 做** (Let AI do it). Claude, GPT and Gemini can all do the work.
 - The AI works in a copy of your project. Your own files stay as they are until you click **采用** (Accept).
 - Up to 3 tasks can run at the same time. If your project has changed in the meantime, the changes are merged. If they conflict, nothing is changed and you are told which files are affected.
-- The AI stops to ask when only you can decide. You can also interrupt it, ask for changes, or hand the task to a different AI.
+- The AI stops to ask when only you can decide.
 - It can run the project's own Node.js tests, and open the web page it made to check it.
 - Problems it runs into are reported back to the discussion.
-
-### Workbench
-
-- Each task has its own page, with the conversation on the left and a live preview or the list of changes on the right.
-- You can send screenshots to Claude and GPT while they work.
-- Every accept, undo and restore saves a version, so you can go back.
+- You can send screenshots to Claude and GPT, with the first message or later.
+- Every accept and restore saves a version, so you can go back.
 
 ### Isolation
 
@@ -82,7 +86,7 @@ To try it in a browser without building the app, run `npm start`. In this mode t
 ## Not there yet
 
 - Mac only, and Chinese interface only.
-- The workbench, network access for GPT and Gemini, and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
+- The new main screen, network access for GPT and Gemini, and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
 - Installing dependencies and previewing work for web pages and Node.js projects that use npm.
 - Android apps cannot be packaged yet.
 - It can already change its own source code, but you still have to rebuild and reinstall the app yourself afterwards.

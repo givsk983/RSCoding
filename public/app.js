@@ -1,11 +1,13 @@
-import { closeBoard, redrawSeats, showBoard, showWork } from "/boards.js";
+import { closeBoard, leaveWork, redrawSeats, showBoard, showWork } from "/boards.js";
 import { showClues } from "/clues.js";
 import { ask, tell } from "/dialog.js";
-import { api, button, el, getJson, icon, readEvents, setIcon } from "/dom.js";
+import { ago, api, box, button, el, fit, getJson, icon, isSendKey, readEvents, setIcon } from "/dom.js";
 import { base64Of, draftNodes, imageFiles, MAX_IMAGES, pastedImages, picture, prepareImage } from "/images.js";
 import { renderMarkdown } from "/markdown.js";
 import { modelPicker } from "/models.js";
+import { closeMenu, menuRow, openMenuFrom } from "/pick.js";
 import { showSettings } from "/settings.js";
+import { redrawStart, showStart } from "/start.js";
 import t from "/strings.zh.js";
 
 const $ = (id) => document.getElementById(id);
@@ -14,7 +16,9 @@ const MODEL_KEY = "jianshi.model";
 let picker;             // 选型号和思考强度
 let state;              // 服务端状态：模型、登录情况、对话列表
 let currentId = null;   // 当前对话，null 表示新对话
+let lastChat = null;    // 这次打开过的最后一段对话
 let boardId = null;     // 当前打开的项目
+let jobId = null;       // 当前打开的那件事
 let sidebarKey = "";    // 侧栏上次画的内容，没变就不重画
 let watching;           // 有 AI 在忙时，过几秒再看一次
 let answering = false;  // 当前对话是否正在回答
@@ -48,52 +52,72 @@ function showError(code, detail) {
 
 // ---------- 画面 ----------
 
-function sidebarItem(title, current, onOpen) {
-  const item = el("div", "item");
-  const open = button("", onOpen);
-  open.append(el("span", "name", title));
-  open.title = title;
-  if (current) open.setAttribute("aria-current", "true");
-  item.append(open);
-  return item;
+const MAX_APPLIED = 3;          // 每个项目下面，已经采用的只列最近这么几件，其余的点了才列
+const unfolded = new Set();     // 点开了“再看几件”的项目
+
+/** 左栏里的一行。key 是重画之后用来找回光标的。 */
+function sideRow(key, className, onClick, ...content) {
+  const row = button("", onClick, `side-row ${className}`);
+  row.dataset.key = key;
+  row.append(...content);
+  return row;
 }
 
-/** 项目名字旁边的小字：先说等用户看的，再说在忙的。 */
-function boardStatus(board) {
-  const status = ["asking", "ready", "running", "stopped"].find((name) => board[name]);
-  return status ? [el("span", `status is-${status}`, t.boards.sidebar[status](board[status]))] : [];
+/** 一件事右边的小记号：绿点是等你看，橙点是在问你，转圈是在做，其余写多久以前。 */
+function markOf({ state: now, at }) {
+  if (now === "running") return el("i", "spin");
+  if (now === "ready" || now === "asking") return el("i", `dot is-${now}`);
+  return el("small", "", now === "stopped" ? t.boards.stopped : ago(at));
+}
+
+function projectRows(board) {
+  const { id, topic, jobs } = board;
+  const waiting = ["asking", "ready"].find((name) => board[name]);
+  const name = sideRow(id, "name", () => openProject(id), icon("fold"), el("span", "text", topic),
+    ...(waiting ? [el("small", `is-${waiting}`, t.boards.sidebar[waiting](board[waiting]))] : []));
+  name.title = topic;
+  if (id === boardId && !jobId) name.setAttribute("aria-current", "true");
+
+  let applied = 0;
+  const shown = jobs.filter((job) => job.state !== "applied" || ++applied <= MAX_APPLIED || job.id === jobId || unfolded.has(id));
+  const rows = shown.map((job) => {
+    const row = sideRow(job.id, "work-row", () => openWork(id, job.id), el("span", "text", job.title), markOf(job));
+    const label = `${job.title}\n${t.jobs.statuses[job.state]}`;
+    row.title = label;
+    row.setAttribute("aria-label", label.replace("\n", "，"));
+    if (job.id === jobId) row.setAttribute("aria-current", "true");
+    return row;
+  });
+  const left = jobs.length - shown.length;
+  if (left) rows.push(sideRow(`${id}/more`, "work-row more", () => { unfolded.add(id); renderSidebar(); }, el("span", "text", t.boards.moreJobs(left))));
+  return [name, ...rows];
 }
 
 function renderSidebar() {
-  const key = JSON.stringify([state.boards, state.conversations, boardId, currentId]);
+  const times = state.boards.map(({ jobs }) => jobs.map(({ at }) => ago(at)));
+  const key = JSON.stringify([state.boards, times, boardId, jobId, [...unfolded]]);
   if (key === sidebarKey) return;
   sidebarKey = key;
-
-  const create = button("", () => openBoard(null), "add");
+  const create = sideRow("new", "", () => openBoard(null), icon("plus"), el("span", "text", t.boards.create));
   create.id = "new-board";
-  setIcon(create, "plus", t.boards.create);
-  const projects = el("h2", "", t.boards.title);
-  projects.append(create);
-
-  $("lists").replaceChildren(
-    projects,
-    ...state.boards.map((board) => {
-      const item = sidebarItem(board.topic, board.id === boardId, () => openBoard(board.id));
-      item.firstChild.append(...boardStatus(board));
-      return item;
-    }),
-    ...(state.boards.length ? [] : [button(t.boards.first, () => openBoard(null), "hint")]),
-    ...(state.conversations.length ? [el("h2", "", t.conversations)] : []),
-    ...state.conversations.map(({ id, title }) => {
-      const item = sidebarItem(title, id === currentId, () => openConversation(id));
-      const remove = button("×", () => removeConversation(id), "remove");
-      remove.title = t.remove;
-      remove.setAttribute("aria-label", t.removeConversation(title));
-      item.append(remove);
-      return item;
-    }),
-  );
+  const lists = $("lists");
+  const focused = lists.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  lists.replaceChildren(...state.boards.flatMap(projectRows), create);
+  // 重画的时候，光标还在原来那一行。
+  if (focused) [...lists.children].find((row) => row.dataset.key === focused)?.focus({ preventScroll: true });
 }
+
+function renderTitle() {
+  $("chat-title").textContent = state.conversations.find(({ id }) => id === currentId)?.title ?? t.newChat;
+}
+
+/** 单独聊天的历史：点了打开，右边的叉是删除。 */
+const historyRows = (close) => (state.conversations.length ? state.conversations.map(({ id, title }) => {
+  const remove = button("×", () => { close(); removeConversation(id); }, "remove");
+  remove.title = t.remove;
+  remove.setAttribute("aria-label", t.removeConversation(title));
+  return box("menu-item", menuRow(title, () => { close(); openConversation(id); }, { current: id === currentId }), remove);
+}) : [el("p", "menu-foot", t.noHistory)]);
 
 function renderComposer() {
   const { provider } = currentModel();
@@ -185,28 +209,54 @@ const canRetry = () => !answering && $("messages").lastElementChild?.className =
 const nearBottom = () => $("scroll").scrollHeight - $("scroll").scrollTop - $("scroll").clientHeight < 80;
 const scrollToEnd = () => { $("scroll").scrollTop = $("scroll").scrollHeight; };
 
-function fitInput() {
-  $("input").style.height = "auto";
-  $("input").style.height = `${$("input").scrollHeight}px`;
-}
+const fitInput = () => fit($("input"));
 
 // ---------- 对话 ----------
+
+const PAGES = ["start", "chat", "clues", "settings", "board"];
+/** 左栏固定的几行，各自打开哪一页。 */
+const NAV = { start: "new-work", chat: "open-chat", clues: "open-clues", settings: "open-settings" };
 
 function resetView(id, page = "chat") {
   view++;
   closeBoard();
+  closeMenu();
   currentId = page === "chat" ? id : null;
   boardId = page === "board" ? id : null;
+  jobId = null;
   answering = false;
   clearNotice();
-  const hash = { chat: id ?? "", clues: "clues", settings: "settings", board: `board/${id ?? ""}` }[page];
+  const hash = { start: "", chat: id ?? "chat", clues: "clues", settings: "settings", board: `board/${id ?? ""}` }[page];
   history.replaceState(null, "", hash ? `#${hash}` : location.pathname);
-  for (const name of ["chat", "clues", "settings", "board"]) $(name).hidden = page !== name;
-  for (const name of ["clues", "settings"]) {
-    if (page === name) $(`open-${name}`).setAttribute("aria-current", "true");
-    else $(`open-${name}`).removeAttribute("aria-current");
+  for (const name of PAGES) $(name).hidden = page !== name;
+  for (const [name, row] of Object.entries(NAV)) {
+    if (page === name) $(row).setAttribute("aria-current", "true");
+    else $(row).removeAttribute("aria-current");
   }
   $("messages").replaceChildren();
+  renderSidebar();
+}
+
+/** 新的一件事。从某个项目点过来的，先替用户选好那个项目。 */
+function openStart() {
+  const from = boardId;
+  resetView(null, "start");
+  showStart({ state: () => state, refresh: refreshState, openWork, isHere: () => !$("start").hidden }, from);
+}
+
+/** 打开一件事。项目已经开着的，不用重新连。 */
+async function openWork(board, job) {
+  if (boardId !== board) await openBoard(board);
+  if (boardId === board) showWork(job);
+}
+
+/** 点了左栏里的项目名字。 */
+const openProject = (id) => (id === boardId ? leaveWork() : openBoard(id));
+
+/** 回到这次打开过的最后一段对话，没有就开一段新的。 */
+function openChat() {
+  if (state.conversations.some(({ id }) => id === lastChat)) openConversation(lastChat);
+  else newConversation();
 }
 
 /** 按时间挑一句问候，只看这台电脑的时钟。 */
@@ -214,31 +264,30 @@ const greeting = () => t.greetings.findLast(([from]) => from <= new Date().getHo
 
 function newConversation() {
   resetView(null);
+  lastChat = null;
   $("messages").append(el("p", "empty", greeting()));
-  renderSidebar();
+  renderTitle();
   renderComposer();
   $("input").focus();
 }
 
 function openClues() {
   resetView(null, "clues");
-  renderSidebar();
   showClues(openConversation);
 }
 
 function openSettings() {
   resetView(null, "settings");
-  renderSidebar();
   showSettings({ state, signIn: signInChatGPT, signOut: signOutChatGPT });
 }
 
 /** id 为 null 时打开新建页面。 */
 function openBoard(id) {
   resetView(id, "board");
-  renderSidebar();
   return showBoard(id, {
     models: () => state.models, workers: () => state.workers, noGpt: () => state.noGpt, claudeOwn: () => state.claudeOwn, online: () => state.online, maxRunning: () => state.maxRunning, maxSeats: () => state.maxSeats, light: () => state.light,
     signIn: signInChatGPT, refresh: refreshState, open: openBoard, remove: () => removeBoard(id),
+    at: (job) => { jobId = job; renderSidebar(); },
   });
 }
 
@@ -246,7 +295,7 @@ async function removeBoard(id) {
   if (!await ask(t.boards.removeConfirm, t.remove)) return;
   try {
     await api(`/api/boards/${id}/delete`, {});
-    if (id === boardId) newConversation();
+    if (id === boardId) openStart();
     await refreshState();
   } catch (error) {
     tell(t.errors[error.message] ?? t.errors.unknown);
@@ -256,7 +305,8 @@ async function removeBoard(id) {
 async function openConversation(id) {
   resetView(id);
   const opened = view;
-  renderSidebar();
+  lastChat = id;
+  renderTitle();
   renderComposer();
   try {
     const { messages, answering: answeringModel } = await getJson(`/api/conversations/${id}`);
@@ -314,7 +364,7 @@ async function follow(request, onRejected) {
         who.textContent = modelName(event.model);
         node.className = `assistant from-${providerOf(event.model)}${text ? "" : " pending"}`;
         if (active() && currentId !== event.conversationId) {
-          currentId = event.conversationId;
+          currentId = lastChat = event.conversationId;
           history.replaceState(null, "", `#${currentId}`);
         }
         await refreshState();
@@ -398,6 +448,8 @@ async function removeConversation(id) {
 async function refreshState() {
   state = await getJson("/api/state");
   renderSidebar();
+  renderTitle();
+  redrawStart();
   watchWork();
 }
 
@@ -444,12 +496,10 @@ addEventListener("signin", async ({ detail }) => {
   showSignInResult(detail);
 });
 
-// 点了系统通知：打开那件事的工作台。项目可能刚被删掉。
+// 点了系统通知：打开那件事。项目可能刚被删掉。
 addEventListener("open-work", async ({ detail: { board, job } }) => {
   await refreshState().catch(() => {});
-  if (!state.boards.some(({ id }) => id === board)) return;
-  if (boardId !== board) await openBoard(board);
-  showWork(job);
+  if (state.boards.some(({ id }) => id === board)) openWork(board, job);
 });
 
 // ---------- 启动 ----------
@@ -457,23 +507,27 @@ addEventListener("open-work", async ({ detail: { board, job } }) => {
 // 在 app 里，左上角要给关闭、缩小那三个按钮留位置。
 document.body.classList.toggle("in-app", navigator.userAgent.includes("JianshiApp"));
 
-// 名字由浅到深，就是“渐”。
-$("app-name").replaceChildren(...[...t.appName].map((letter) => el("span", "", letter)));
-$("new-chat").append(icon("pen"), t.newChat);
+$("app-name").textContent = t.appName;
+$("lists").setAttribute("aria-label", t.boards.title);
 $("input").placeholder = t.inputPlaceholder;
 $("input").setAttribute("aria-label", t.inputPlaceholder);
 
-$("open-clues").append(icon("person"), t.clues.title);
-$("open-settings").append(icon("sliders"), t.settings.title);
-setIcon($("attach"), "image", t.attach);
-
-$("open-clues").addEventListener("click", openClues);
+for (const [id, name, text, open] of [
+  ["new-work", "pen", t.start.open, openStart], ["open-chat", "chat", t.chat, openChat],
+  ["open-clues", "person", t.clues.title, openClues], ["open-settings", "sliders", t.settings.title, openSettings],
+]) {
+  $(id).append(icon(name), el("span", "text", text));
+  $(id).addEventListener("click", open);
+}
+$("open-history").append(icon("clock"), el("span", "text", t.history));
+openMenuFrom($("open-history"), t.history, historyRows);
+setIcon($("new-chat"), "pen", t.newChat);
 $("new-chat").addEventListener("click", newConversation);
-$("open-settings").addEventListener("click", openSettings);
+setIcon($("attach"), "plus", t.attach);
+
 $("input").addEventListener("input", () => { fitInput(); renderComposer(); });
 $("input").addEventListener("keydown", (event) => {
-  // 用输入法选字时按回车，不能当成发送（keyCode 229 是 Safari 的情况）。
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (!isSendKey(event)) return;
   event.preventDefault();
   if (!answering) send();
 });
@@ -510,9 +564,17 @@ try {
       renderComposer();
     },
   });
+  setInterval(renderSidebar, 60_000); // “多久以前”要跟着变
   const id = location.hash.slice(1);
   const [, board, job] = id.match(/^board\/([^/]*)(?:\/(.*))?$/) ?? [];
-  if (id === "clues") {
+  const signedIn = new URLSearchParams(location.search).get("signin");
+  if (signedIn) {
+    history.replaceState(null, "", location.pathname);
+    newConversation();
+    showSignInResult(signedIn);
+  } else if (id === "chat") {
+    newConversation();
+  } else if (id === "clues") {
     openClues();
   } else if (id === "settings") {
     openSettings();
@@ -523,12 +585,7 @@ try {
   } else if (state.conversations.some((conversation) => conversation.id === id)) {
     await openConversation(id);
   } else {
-    newConversation();
-    const result = new URLSearchParams(location.search).get("signin");
-    if (result) {
-      history.replaceState(null, "", location.pathname);
-      showSignInResult(result);
-    }
+    openStart();
   }
 } catch (error) {
   notify(t.errors[error.message] ?? t.errors.unknown);

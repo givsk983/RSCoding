@@ -103,7 +103,7 @@ interface Notify {
   locked?: (path: string) => Promise<Spot | undefined>;
 }
 
-/** 装依赖、开预览，或者装好了接着开。先答应下来，在后面慢慢做。outside 是开好后用平时的浏览器打开；不写就放在工作台里看。 */
+/** 装依赖、开预览，或者装好了接着开。先答应下来，在后面慢慢做。outside 是开好后用平时的浏览器打开；不写就放在“成品”里看。 */
 export function beginTryout(
   spot: Spot, { install, preview, outside = false }: { install: boolean; preview: boolean; outside?: boolean }, { changed, locked }: Notify,
 ): void {

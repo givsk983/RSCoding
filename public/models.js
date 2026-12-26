@@ -16,6 +16,10 @@ export function effortFor(model, place) {
   return model.efforts.includes(saved) ? saved : "medium";
 }
 
+export function saveEffort(place, id, effort) {
+  localStorage.setItem(keyOf(place), JSON.stringify({ ...savedEfforts(place), [id]: effort }));
+}
+
 /** 在两个下拉框里选。models 是能选的型号；taken 返回已经被别的位子占了的编号；short 是地方小，强度只写一个字。 */
 export function modelPicker({ models, place, id, onChange = () => {}, taken = () => [], short = false, nodes = [el("select"), el("select")] }) {
   const [model, effort] = nodes;
@@ -56,7 +60,7 @@ export function modelPicker({ models, place, id, onChange = () => {}, taken = ()
   });
   effort.addEventListener("change", () => {
     current = { ...current, effort: effort.value };
-    localStorage.setItem(keyOf(place), JSON.stringify({ ...savedEfforts(place), [current.id]: current.effort }));
+    saveEffort(place, current.id, current.effort);
     onChange(current);
   });
   set(id);

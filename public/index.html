@@ -10,33 +10,40 @@
 </head>
 <body>
   <aside>
-    <h1 id="app-name"></h1>
-    <button id="new-chat" type="button"></button>
+    <div class="top"><span id="app-name"></span></div>
+    <button id="new-work" class="nav" type="button"></button>
+    <button id="open-chat" class="nav" type="button"></button>
     <nav id="lists"></nav>
-    <div id="corner">
-      <button id="open-clues" type="button"></button>
-      <button id="open-settings" type="button"></button>
-    </div>
+    <button id="open-clues" class="nav" type="button"></button>
+    <button id="open-settings" class="nav" type="button"></button>
   </aside>
-  <main id="chat">
+  <main id="start" hidden></main>
+  <main id="chat" hidden>
+    <header class="top">
+      <b id="chat-title" class="title"></b>
+      <span class="gap"></span>
+      <button id="open-history" class="pick" type="button"></button>
+      <button id="new-chat" class="tool" type="button"></button>
+    </header>
     <div id="scroll">
       <div id="messages" aria-live="polite"></div>
     </div>
-    <div id="bottom">
+    <div id="bottom" class="dock">
       <div id="notice" role="status" hidden></div>
-      <form id="composer">
-        <div id="drafts" hidden></div>
+      <form id="composer" class="box">
+        <div id="drafts" class="drafts" hidden></div>
         <textarea id="input" rows="1"></textarea>
-        <div class="row">
-          <button id="attach" class="round" type="button"></button>
+        <div class="tools">
+          <button id="attach" class="tool attach" type="button"></button>
           <input id="file" type="file" accept="image/*" multiple hidden>
+          <span id="plan" hidden></span>
+          <span class="gap"></span>
           <select id="model"></select>
           <select id="effort"></select>
-          <span id="plan" hidden></span>
-          <button id="send" class="round" type="submit"></button>
+          <button id="send" class="send" type="submit"></button>
         </div>
       </form>
-      <p id="privacy"></p>
+      <p id="privacy" class="note"></p>
     </div>
   </main>
   <main id="clues" class="page" hidden></main>

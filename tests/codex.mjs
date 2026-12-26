@@ -48,7 +48,7 @@ const one = await send(`脚本:run("/bin/zsh -c '# 看看 a 文件\\ncat a.txt'"
 ok(one.status === "ready" && one.turns[0].summary === "改好了。\n\n1. 打开 a.txt" && one.model === GPT && one.effort === "high", "做完，只留最后的总结", one);
 ok(one.changes.map(({ path }) => path).join() === "a.txt" && readFileSync(join(folder, "a.txt"), "utf8") === "一\n", "只改了副本", one.changes);
 const steps = watching.all.filter(({ type, id }) => type === "step" && id === one.id).at(-1).steps;
-ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"run","detail":"ls -la"},{"kind":"run","detail":"查看首页合计文字、更新页面文字"},{"kind":"run","detail":"运行测试"},{"kind":"edit","detail":"a.txt、b.txt"},{"kind":"say","detail":"中途说一句"},{"kind":"say","detail":"改好了。\\n\\n1. 打开 a.txt"}]', "进度写得明白，中途说的话也在", steps);
+ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"run","detail":"ls -la"},{"kind":"run","detail":"查看首页合计文字、更新页面文字"},{"kind":"run","detail":"运行测试"},{"kind":"edit","detail":"a.txt、b.txt","add":1,"del":0},{"kind":"say","detail":"中途说一句"},{"kind":"say","detail":"改好了。\\n\\n1. 打开 a.txt"}]', "进度写得明白，中途说的话也在", steps);
 const first = calls()[0];
 ok(after(first, "-m") === GPT && after(first, "--effort") === "high" && ["--strict-config", "--json", "--ignore-rules"].every((flag) => first.args.includes(flag)), "型号和强度", first.args);
 ok(first.input.task === one.title && first.input.project === "T" && first.config.includes("你替用户动手做事") && first.config.includes("第一行写一个 # 号"), "交代的话", first.input);

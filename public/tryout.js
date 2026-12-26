@@ -1,4 +1,4 @@
-// 装依赖和预览时说给用户听的话，工作台和“打开项目”共用。采用之后，在“进展”最上面打开整个项目。
+// 装依赖和预览时说给用户听的话，“成品”和“打开项目”共用。采用之后，在“进展”最上面打开整个项目。
 import { errorText, openForm } from "/dialog.js";
 import { button, el } from "/dom.js";
 import t from "/strings.zh.js";
