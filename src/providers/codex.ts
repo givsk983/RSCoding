@@ -13,6 +13,7 @@ import type { Effort } from "../models.ts";
 import { boxCodex, type Wide } from "../sandbox.ts";
 import type { Step } from "./claude.ts";
 import { findTool, runCli } from "./cli.ts";
+import { withSearch } from "./gpt-search.ts";
 import { answerTools, SERVER, type Toolbox } from "./tools.ts";
 import { ProviderError } from "./types.ts";
 
@@ -20,7 +21,7 @@ const BUNDLED = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/code
 const RESPONSES_URL = "https://api.openai.com/v1/responses";
 /** 一次最多做这么多步，和 Claude 的上限差不多，免得一直做下去用光额度。 */
 const MAX_STEPS = 150;
-/** 等看网页的工具多久（毫秒）。不写的话只等一分钟，而打开一个要先启动的网页可能更久。 */
+/** 等看网页、搜索的工具多久（毫秒）。不写的话只等一分钟，而打开一个要先启动的网页、搜一次可能更久。 */
 const TOOL_MS = 200_000;
 
 export const findCodex = () => findTool("codex") ?? (existsSync(BUNDLED) ? BUNDLED : undefined);
@@ -30,7 +31,7 @@ export const findCodex = () => findTool("codex") ?? (existsSync(BUNDLED) ? BUNDL
 
 export const codexDir = (jobDir: string) => join(jobDir, "codex");
 const threadFile = (jobDir: string) => join(codexDir(jobDir), "thread.json");
-const mark = (system: string) => createHash("sha256").update(system).digest("hex");
+const mark = (system: string) => createHash("sha256").update(system + HABITS + ONLINE_HABITS).digest("hex");
 
 /** 上次的对话。Codex 接着做时只认当时的说明，所以说明变了就不接，从头交代一遍。 */
 export function lastThread(jobDir: string, system: string): string | undefined {
@@ -45,7 +46,11 @@ export function lastThread(jobDir: string, system: string): string | undefined {
 /** 中间换别的 AI 做过，上次的对话对不上现在的样子了。 */
 export const forgetThread = (jobDir: string) => rmSync(threadFile(jobDir), { force: true });
 
-/** Codex 的设置，每次动手前重新写。用 --strict-config 启动，有一条它不认识就不运行。关住它靠的是 sandbox.ts，不是这里。 */
+/**
+ * Codex 的设置，每次动手前重新写。用 --strict-config 启动，有一条它不认识就不运行。关住它靠的是 sandbox.ts，不是这里。
+ * 它自己的本事尽量都留着：副本里的 AGENTS.md 会自己读，能派帮手（只在用户要求时才派，帮手和它关在一起）。
+ * 关掉的是要连别的地方、要用这台电脑上别的程序的。web_search 打开了也没有用，见 gpt-search.ts。
+ */
 function settings(system: string, { url, toolsUrl }: { url: string; toolsUrl?: string }, env: Record<string, string>): string {
   const text = JSON.stringify; // 用 JSON 的写法写字符串，TOML 也认
   const off = [
@@ -56,11 +61,11 @@ function settings(system: string, { url, toolsUrl }: { url: string; toolsUrl?: s
   return `model_provider = "jianshi"
 allow_login_shell = false
 web_search = "disabled"
-project_doc_max_bytes = 0
+project_root_markers = []
 check_for_update_on_startup = false
 developer_instructions = ${text(system)}
 [agents]
-enabled = false
+enabled = true
 [history]
 persistence = "none"
 [analytics]
@@ -100,16 +105,13 @@ const HABITS = `
 - 不要用 request_user_input_async 和 send_message_to_user_async，用户看不到。要问用户、要报告问题，只按上面的写法写在回复里。
 - 中途说的话用户也能看到，但他多半只看最后一条，所以最后一条回复要写完整。`;
 
-/**
- * “放开干活”时，上面说没有网络的那一句换成这样。
- * 联网搜索没有给：2026-12-26 看过，Codex 对这些型号的搜索还在开发中，要另外去连 OpenAI 的一个地址，这种登录能不能用没有说明。
- */
-const WIDE_HABITS = HABITS.replace("- 你只能读写当前文件夹，没有网络。别处写着不限制，也以这一条为准。",
-  "- 你只能读写当前文件夹和 $HOME。命令能上网，见“环境限制”。别处写着不限制，也以那几条为准。\n- 没有搜索网页的工具。要查资料，用 curl 打开你知道的网址，例如官方文档、npm、GitHub。");
+/** 能上网时，上面说没有网络的那一句换成这样。 */
+const ONLINE_HABITS = HABITS.replace("- 你只能读写当前文件夹，没有网络。别处写着不限制，也以这一条为准。",
+  "- 你只能读写当前文件夹和 $HOME。命令能上网，见“环境限制”。别处写着不限制，也以那几条为准。\n- 查资料用 search_web 搜索；已经知道网址的，直接用 curl 打开。");
 
-/** Codex 只告诉 GPT 有这几个工具，不说怎么用，所以在这里写全。 */
+/** Codex 只告诉 GPT 有渐识渐行的这几个工具，不说怎么用，所以在这里写全。 */
 const habitsWith = ({ tools }: Toolbox) => `
-- 看网页的工具不在 exec 的说明里，但用得了，这样用，截图也会放进来：
+- 还有几个工具不在 exec 的说明里，但用得了，这样用，截图也会放进来：
 const r = await tools.mcp__${SERVER}__${tools[0].name}({}); for (const one of r.content) one.type === "image" ? image(one) : text(one.text);
 它们的说明（前面都要加 mcp__${SERVER}__）：${JSON.stringify(tools)}`;
 
@@ -127,9 +129,9 @@ function isPlain(value: unknown, key = ""): boolean {
 /**
  * 沙盒里只连得上这里。登录凭证由这里加上，Codex 和它运行的命令都拿不到；做得久、凭证过期了，这里会换成新的。
  * 网址里带一段随机的字，这台电脑上别的程序猜不到，用不了。
- * 看网页的工具也从这里给，这样隔离不用为它多放开一个端口。
+ * 看网页、搜索的工具也从这里给，这样隔离不用为它们多放开一个端口。
  */
-async function openRelay(signal: AbortSignal, eyes?: Toolbox): Promise<{ port: number; url: string; toolsUrl?: string; close: () => void }> {
+async function openRelay(signal: AbortSignal, eyes: Toolbox | undefined, onHelper: (id: string, name: string) => void): Promise<{ port: number; url: string; toolsUrl?: string; close: () => void }> {
   const path = `/${randomUUID()}`;
   const tools = eyes && answerTools(eyes);
   const answer = async (req: IncomingMessage, res: ServerResponse) => {
@@ -139,6 +141,8 @@ async function openRelay(signal: AbortSignal, eyes?: Toolbox): Promise<{ port: n
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (!isPlain(body) || body.store !== false) return void res.writeHead(400).end('{"error":{"code":"not_allowed","message":"not_allowed"}}');
+    const { "x-openai-subagent": kind, "x-codex-turn-metadata": about, thread_id } = body.client_metadata ?? {};
+    if (kind === "collab_spawn") onHelper(String(thread_id), String(about).match(/"agent_name":"([^"]*)"/)?.[1].split("/").at(-1) ?? "");
     let token;
     try {
       token = await getAccessToken();
@@ -202,7 +206,7 @@ export interface CodexRequest {
   thread?: string;
   /** 看网页的工具；这次不能看就没有。 */
   eyes?: Toolbox;
-  /** “放开干活”打开时才有。 */
+  /** 能上网时才有。 */
   wide?: Wide;
   signal: AbortSignal;
   onStep: (step: Step) => void;
@@ -230,8 +234,15 @@ export async function workWithCodex({ model, effort, system, input, images = [],
   const stop = AbortSignal.any([signal, tooLong.signal]);
   let steps = 0;
   const count = () => { if (++steps >= MAX_STEPS) tooLong.abort(); };
-  // 看网页的进展由 look.ts 自己写，这里只数次数。
-  const relay = await openRelay(stop, eyes && { ...eyes, use: (...call) => { count(); return eyes.use(...call); } });
+  const more = wide ? withSearch(eyes, { signal: stop, onStep }) : eyes;
+  // 看网页、搜索的进展由它们自己写，这里只数次数。
+  const helpers = new Set<string>();
+  // 帮手做了什么，Codex 的进展里没有，只有它们也要经过转接。所以在那里记：派了谁，用户看得到；它们的每一步也算进上限，免得悄悄用掉很多额度。
+  const relay = await openRelay(stop, more && { ...more, use: (...call) => { count(); return more.use(...call); } }, (id, name) => {
+    if (!helpers.has(id)) onStep({ kind: "helper", detail: name });
+    helpers.add(id);
+    count();
+  });
   let box: ReturnType<typeof boxCodex> | undefined;
   let started = false;
   let finished = false;
@@ -248,7 +259,7 @@ export async function workWithCodex({ model, effort, system, input, images = [],
       ],
     });
     // 开服务用的那几个环境变量只给它运行的命令。Codex 自己要连转接，不能换成管道。
-    writeFileSync(join(home, "config.toml"), settings(system + (wide ? WIDE_HABITS : HABITS) + (eyes ? habitsWith(eyes) : ""), relay, { HOME: temp, ...box.commandEnv }));
+    writeFileSync(join(home, "config.toml"), settings(system + (wide ? ONLINE_HABITS : HABITS) + (more ? habitsWith(more) : ""), relay, { HOME: temp, ...box.commandEnv }));
     const stderr = await runCli({
       file: box.file, args: box.args, env: box.env, cwd: copy, signal: stop, input,
       // 跑测试之类的命令可能很久没有输出。

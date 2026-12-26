@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  addJob, addJobImages, addJobSite, addJobTime, boardsUsing, deleteJob, dropProblemsOf, getBoard, getJob, getJobImage, getSetting, getVersion, type Idea, isIdeaTaken, isWide, type Job,
+  addJob, addJobImages, addJobSite, addJobTime, boardsUsing, deleteJob, dropProblemsOf, folderInUse, getBoard, getJob, getJobImage, getSetting, getVersion, type Idea, isIdeaTaken, isWide, type Job,
   type BoardItem, listAppliedJobs, listBoards, listIdeas, listJobIds, listJobImages, listJobLogs, listJobs, listJobSites, listOtherWork, listProblems, listVersions, listWide, markInterrupted, type Problem,
   saveJob, saveJobLog, saveWide, setHandledProblems, setIdeaStatus, setProblem, setSetting, type Turn, type Version,
 } from "./db.ts";
@@ -35,7 +35,7 @@ import {
   addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, markChanges, moveIn,
   reveal, settled, SPARE, undoChanges,
 } from "./workspace.ts";
-import { cleanKeeps, dropKeep, makeKeep, wideLimits } from "./wide.ts";
+import { cleanKeeps, dropKeep, makeKeep, onlineLimits } from "./wide.ts";
 
 /** 每一次最多记这么多条（做过的步骤和说过的话）、这么多字，再多就去掉最早的。 */
 const MAX_STEPS = 200;
@@ -70,10 +70,13 @@ export function workers(): Model[] {
 export const claudeOwn = () => getSetting("claude_hands") !== "ours";
 export const setClaudeOwn = (on: boolean) => setSetting("claude_hands", on ? "own" : "ours");
 
+/** GPT 动手时能不能上网。2026-12-26 用户同意默认能上，在“设置”里能关。 */
+export const gptOnline = () => getSetting("gpt_online") !== "off";
+
 /** GPT 为什么不在能动手的里面：没登录，或者没有 Codex。 */
 export const noGpt = () => (!availability().chatgpt ? "login" : findCodex() ? null : "codex");
 
-/** 给动手的 AI 的“环境限制”。“放开干活”时换成 wide.ts 里的那一份。 */
+/** 给动手的 AI 的“环境限制”，不能上网时用。能上网时换成 wide.ts 里的那一份。 */
 const usualLimits = `- 只能读写当前文件夹。命令不能联网，所以你自己装不了依赖，要用时见“要装依赖”。
 - Node 写的程序可以在本机开服务、互相连，所以要先开后台的检查也跑得了。只在你这份副本里通，外面的连不上；别的语言写的服务开不了。用完就停掉，不要留在后台。要看网页长什么样，用“看网页”里的工具，不用自己开服务。
 - 副本里没有 .gitignore 忽略的文件和密钥文件，看到缺少它们是正常的。
@@ -84,7 +87,7 @@ const usualLimits = `- 只能读写当前文件夹。命令不能联网，所以
 - 不要写入密码、密钥。需要用户自己提供的，在总结里告诉他放在哪里。
 - 应用环境可能自动附带邮箱、文件夹路径、系统版本等信息，不要写进项目，也不要提起。`;
 
-const WIDE_INSTALL = "trouble 如果有，是没装成依赖的原因；declined 如果是 true，用户这次不想装依赖，不要装";
+const SELF_INSTALL = "trouble 如果有，是没装成依赖的原因；declined 如果是 true，用户这次不想装依赖，不要装";
 
 /** 几种说明里都一样的三段：输入是什么、怎么处理撞车、总结怎么写。install 是 trouble 和 declined 的意思。 */
 const inputGuide = (install: string) => `输入是 JSON：
@@ -117,11 +120,15 @@ const summaryGuide = `最后一条回复是给用户的总结，用大白话，�
 3. 动了网页的，说清楚你打开看过没有：看过的，一句话说检查了什么（例如“打开网页，添加、勾选、删除都点过，手机宽度也看了”）；没看成的，说为什么。没动网页就不用提。
 4. 跑过检查的，一句话说结果（例如“项目的 20 项检查都过了”）。没做完的、没检查过的，如实写出来；没有就不写。已经用【问题】报告过的，不用再写一遍。`;
 
-const promptOf = (wide: boolean) => `你替用户动手做事。用户基本没写过代码，看不懂代码。
+/** 这一次能不能上网：usual 不能，online 能，wide 是“放开干活”，还能用电脑上的工具。 */
+type Reach = "usual" | "online" | "wide";
+const reachOf = ({ wide, online }: Pick<Turn, "wide" | "online">): Reach => (wide ? "wide" : online ? "online" : "usual");
+
+const promptOf = (reach: Reach) => `你替用户动手做事。用户基本没写过代码，看不懂代码。
 
 当前文件夹是用户项目的一份副本。你做完后，用户会看你的总结，决定要不要采用。
 
-${inputGuide(wide ? WIDE_INSTALL : "trouble、declined 见“要装依赖”")}
+${inputGuide(reach === "usual" ? "trouble、declined 见“要装依赖”" : SELF_INSTALL)}
 
 怎么做：
 - 先看项目里的说明文件和相关的代码，照它已有的写法和语言来。
@@ -135,19 +142,19 @@ ${inputGuide(wide ? WIDE_INSTALL : "trouble、declined 见“要装依赖”")}
 - 用户在旁边看着你做。每做完一块，用一两句大白话说说做到哪了、为什么这么做；不贴代码，不用每一步都说。
 
 环境限制：
-${wide ? wideLimits : usualLimits}
+${reach === "usual" ? usualLimits : onlineLimits(reach === "wide")}
 
 ${mergeGuide}
 
-${lookGuide("照“要装依赖”的写法停下来装")}
+${lookGuide(reach === "usual" ? "照“要装依赖”的写法停下来装" : "自己装好再打开")}
 
 ${askGuide}
 
-${wide ? "" : `${installGuide}
+${reach === "usual" ? `${installGuide}
 
-`}${reportGuide}
+` : ""}${reportGuide}
 
-停下来问用户${wide ? "" : "、停下来装依赖"}时，不用写总结。其余时候，${summaryGuide}`;
+停下来问用户${reach === "usual" ? "、停下来装依赖" : ""}时，不用写总结。其余时候，${summaryGuide}`;
 
 /**
  * Claude 用自带的工具时，补在它自己的说明后面（见 providers/claude-own.ts）。怎么看代码、怎么改、怎么查，它自带的说明都有，这里不重复，
@@ -158,7 +165,7 @@ const ownPrompt = `# 你现在在“渐识渐行”里
 
 当前文件夹是用户项目的一份副本，不是 git 仓库。你做完后，用户会看你的总结，决定要不要采用；采用了，改动才进项目。
 
-${inputGuide(WIDE_INSTALL)}
+${inputGuide(SELF_INSTALL)}
 
 怎么做：
 - 平时怎么把一件事做好，就怎么做：先看懂，再动手，自己检查过再交。项目里有 CLAUDE.md、AGENTS.md、README 的，先看。
@@ -188,7 +195,7 @@ ${lookGuide("自己装好再打开")}
 ${reportGuide}
 
 ${summaryGuide}`;
-const prompts = { usual: promptOf(false), wide: promptOf(true), own: ownPrompt };
+const prompts = { usual: promptOf("usual"), online: promptOf("online"), wide: promptOf("wide"), own: ownPrompt };
 
 /** 用户说的一次话，可能带着图。 */
 interface Words {
@@ -204,10 +211,10 @@ interface Live {
   steps: Step[];
   /** 用户插的话。先停下手里这一步，再带着它接着做。 */
   words?: Words;
-  /** 正放开着做（见 wide.ts）。 */
-  wide?: boolean;
-  /** 用户关掉了“放开干活”。停下来之后，照平时的规矩接着做。 */
-  shut?: boolean;
+  /** 正能上网（见 wide.ts）；没有就是不能，或者是 Claude 用自带的工具。 */
+  reach?: Reach;
+  /** 用户关掉了它上网的开关。停下来之后，照现在的规矩接着做。 */
+  shut?: Turn["shut"];
   spent: Spent;
   /** 做到一半停在那里、等用户回答的，按先后排（见 waitForUser）。 */
   asks: { id: string; ask: Ask; answer: (answer: Answer) => void }[];
@@ -400,12 +407,13 @@ function mayInstall(job: Job, { spent }: Live): { go: boolean; error?: string } 
 /** 这一次的话它看到了没有。 */
 const wasHeard = ({ heard, model, summary, question, wants }: Turn) => Boolean(heard || !model || summary || question) || wants !== undefined;
 
-/** 放开时用的：上网的转接，和给这个项目准备的文件夹。没打开就没有。 */
-async function widen(job: Job, running: Live): Promise<(Wide & { close: () => void }) | undefined> {
+/** 能上网时用的：上网的转接，和给这个项目准备的文件夹。不能上网就没有。 */
+async function widen(job: Job, running: Live, provider: Provider): Promise<(Wide & { close: () => void }) | undefined> {
   const { id, folder, turns } = job;
-  if (!isWide(folder)) return undefined;
-  running.wide = true; // 马上记下，用户这时关掉开关，也停得到它
-  turns.at(-1)!.wide = true;
+  const kit = isWide(folder);
+  if (!kit && !(provider === "chatgpt" && gptOnline())) return undefined;
+  running.reach = kit ? "wide" : "online"; // 马上记下，用户这时关掉开关，也停得到它
+  turns.at(-1)![running.reach] = true;
   if (getJob(id)) saveJob(job);
   const keep = await inTurn(folder, async () => makeKeep(folder));
   let telling: NodeJS.Timeout | undefined;
@@ -413,27 +421,44 @@ async function widen(job: Job, running: Live): Promise<(Wide & { close: () => vo
     addJobSite(id, { turn: turns.length - 1, host, refused });
     telling ??= setTimeout(() => { telling = undefined; changed(job.board_id); }, 500); // 装依赖时会一下连好几个，合在一起告诉页面
   });
-  return { port, keep, close };
+  return { port, keep, kit, close };
 }
 
-/** 没有哪件事在用、开关也关着，就把给这个项目准备的文件夹删掉。 */
+/** 给这个项目准备的文件夹还要不要留着：开关开着，而且项目还在用。 */
+const keepsFolder = (folder: string) => isWide(folder) || (gptOnline() && folderInUse(folder));
+
+/** 没有哪件事在用、也不用留着，就把给这个项目准备的文件夹删掉。 */
 const tidyKeep = (folder: string) => inTurn(folder, async () => {
-  if (!isWide(folder) && ![...live].some(([id, { wide }]) => wide && getJob(id)?.folder === folder)) await dropKeep(folder);
+  if (!keepsFolder(folder) && ![...live].some(([id, { reach }]) => reach && getJob(id)?.folder === folder)) await dropKeep(folder);
 }).catch(console.error);
 
-/** 用户打开或关掉“放开干活”。打开的，从下一次动手开始算；关掉的，正在做的马上断网、停下，再照平时的规矩接着做。 */
+/** 开关关掉了：正靠它上网的马上断网、停下，再照现在的规矩接着做。 */
+function shut(how: (running: Live, job?: Job) => Turn["shut"]): void {
+  for (const [id, running] of live) {
+    const why = how(running, getJob(id));
+    if (!why) continue;
+    running.shut = why;
+    running.abort.abort(); // 转接跟着断（见 gate.ts）
+  }
+}
+
+/** 用户打开或关掉“放开干活”。打开的，从下一次动手开始算。 */
 export function setWide(folder: string, on: boolean): void {
   if (on) checkFolder(folder);
   saveWide(folder, on);
   if (!on) {
-    for (const [id, running] of live) {
-      if (!running.wide || getJob(id)?.folder !== folder) continue;
-      running.shut = true;
-      running.abort.abort(); // 转接跟着断（见 gate.ts）
-    }
+    shut(({ reach }, job) => (reach !== "wide" || job?.folder !== folder ? undefined : providerOf(job.model) === "chatgpt" && gptOnline() ? "kept" : true));
     void tidyKeep(folder);
   }
   projectChanged(folder);
+}
+
+/** 用户打开或关掉“GPT 动手时能上网”。打开“放开干活”的项目不看它。 */
+export function setGptOnline(on: boolean): void {
+  setSetting("gpt_online", on ? "on" : "off");
+  if (on) return;
+  shut(({ reach }, job) => (reach === "online" && !(job && isWide(job.folder)) ? "gpt" : undefined));
+  for (const folder of new Set(listBoards().flatMap(({ id }) => getBoard(id)?.folder ?? []))) void tidyKeep(folder);
 }
 
 /** 停在这里等用户回答。等的时候不算它用的时间，别的事也不用排在它后面。 */
@@ -491,9 +516,9 @@ async function work(job: Job, running: Live, trouble: string | undefined, onStep
   const board = getBoard(job.board_id)!;
   const latest = turns.at(-1)!;
   const provider = providerOf(job.model) ?? "claude";
-  // Claude 用自带的工具时，能不能上网由它自带的审查管，用不着“放开干活”。
+  // Claude 用自带的工具时，能不能上网由它自带的审查管，不看那两个开关。
   const own = provider === "claude" && claudeOwn();
-  const wide = own ? undefined : await widen(job, running);
+  const wide = own ? undefined : await widen(job, running, provider);
   const { merge, install } = latest;
   const began = Date.now();
   // 在原来的对话里，它看到了第几次。后面的话还没到它那里就停下了的（例如刚说完，app 就关了），这次一起告诉它。
@@ -517,7 +542,8 @@ async function work(job: Job, running: Live, trouble: string | undefined, onStep
     ...(installed && { installed: true }), ...(eyes && { look: true }), ...(others.length && { others }), ...(known.length && { known }), ...(merge && { merge }),
     ...(!sighted && album.length && { unseen: album.length }),
   };
-  const system = own ? prompts.own : wide ? prompts.wide : prompts.usual;
+  const reach = reachOf(latest);
+  const system = own ? prompts.own : prompts[reach];
   if (own) latest.own = true;
   // 换了接法，手里的工具全变了，不接着原来那段对话做，从头交代一遍。
   if (provider === "claude" && before && Boolean(before.own) !== own) forgetSession(dir);
@@ -545,8 +571,11 @@ async function work(job: Job, running: Live, trouble: string | undefined, onStep
   const hand = hands[provider];
   const last = before && hand.last(dir, system);
   // 接着原来那段对话做的，要告诉它规矩变了。
-  const notice = before && Boolean(before.own) === own && Boolean(before.wide) !== Boolean(wide)
-    && `用户${wide ? "打开" : "关掉"}了“放开干活”。${wide ? "现在能上网、能自己装依赖" : "现在不能上网，也不能自己装依赖"}，照最新的“环境限制”做。`;
+  const was = before && Boolean(before.own) === own ? reachOf(before) : reach;
+  const notice = was !== reach && [
+    reach === "wide" ? "用户打开了“放开干活”。" : was === "wide" ? "用户关掉了“放开干活”。" : "",
+    reach === "usual" ? "现在不能上网，也不能自己装依赖" : `现在能上网、能自己装依赖${reach === "wide" ? "" : "，用不了这台电脑上另外装的开发工具"}`, "，照最新的“环境限制”做。",
+  ].join("");
   const about = { ...(trouble && { trouble }), ...(install === "no" && !installed && { declined: true }), ...(notice && { notice }) };
   /** 做到完。到了次数上限的，接着原来那段对话做：第一次总是接着，之后要上一段真的改了东西才接着。 */
   const toEnd = async (input: object, images: string[], from?: any): Promise<string> => {
@@ -636,7 +665,7 @@ async function perform(id: string): Promise<void> {
   let goOn = false;
   /** 它最后说的那段话。 */
   let ending = "";
-  /** 半路停下了。它说完了才赶上用户关掉“放开干活”的不算，照做完的处理。 */
+  /** 半路停下了。它说完了才赶上用户关掉上网的不算，照做完的处理。 */
   const halted = () => abort.signal.aborted && !(running.shut && (last.summary || last.question || last.wants !== undefined));
   try {
     await forgetTryout(id); // 成果要变了，开着的预览跟着停
@@ -687,14 +716,14 @@ async function perform(id: string): Promise<void> {
   forgetNeeds(id);
   // 做的过程中，这个任务可能已经随头脑风暴一起删掉。
   if (!getJob(id)) {
-    if (running.wide) void tidyKeep(job.folder);
+    if (running.reach) void tidyKeep(job.folder);
     return void await removeCopy(id);
   }
   const done = { ...job, status: error || halted() || last.question || last.wants !== undefined ? "stopped" : "ready", error } satisfies Job;
   saveJob(done);
-  if (running.wide) void tidyKeep(job.folder);
+  if (running.reach) void tidyKeep(job.folder);
   if (running.words) return continueJob(done, running.words.text, { images: running.words.images });
-  if (running.shut && halted() && !error) return continueJob(done, "", { shut: true });
+  if (running.shut && halted() && !error) return continueJob(done, "", { shut: running.shut });
   if (goOn && !error && !halted()) return continueJob(done, "", { install: "now", spent: running.spent });
   changed(job.board_id);
   if (error !== "interrupted" && (error || !halted())) tellShell({ type: "notify", board: job.board_id, job: id, ...noticeOf(done) });
@@ -786,8 +815,8 @@ interface Next {
   merge?: boolean;
   /** now 是先装好依赖再接着做，no 是用户不想装。 */
   install?: "now" | "no";
-  /** 是用户关掉了“放开干活”，断网之后接着做。 */
-  shut?: boolean;
+  /** 是用户关掉了它上网的开关，断网之后接着做。 */
+  shut?: Turn["shut"];
   /** 是自动接着做的，用掉的次数接着算。 */
   spent?: Spent;
   images?: Buffer[];
@@ -883,7 +912,7 @@ export async function actOnJob(
   if (["apply", "merge", "undo", "reveal", "install", "preview"].includes(action) && missing) throw new ProviderError("job_missing");
   if (action === "stop") {
     const running = live.get(job.id);
-    if (running) running.shut = false; // 刚关了“放开干活”、又点了停止的，就真的停下
+    if (running) running.shut = undefined; // 刚关了上网、又点了停止的，就真的停下
     return running?.abort.abort();
   }
   if (action === "answer") return answerAsk(job, answer);
@@ -1001,7 +1030,7 @@ export async function recoverJobs(): Promise<void> {
     for (const rest of ids.has(name) ? ["show", "look"] : [""]) await rm(join(jobsDir, name, rest), { recursive: true, force: true });
   }
   await cleanOpened();
-  await cleanKeeps(new Set(listWide()));
+  await cleanKeeps(new Set([...listWide(), ...listBoards().flatMap(({ id }) => getBoard(id)?.folder ?? [])].filter(keepsFolder)));
   if (!ids.size) await clearCache();
   void cleanCopies(); // 放在最后：没人要的副本删掉了，它的对话才能删
 }

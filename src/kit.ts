@@ -27,8 +27,18 @@ const real = (path: string) => {
   }
 };
 
+/** 能上网就要的：装依赖时，有的包要在这台电脑上现编译。 */
+const BASIC = {
+  // 平时由 xcrun 去找，它要用的系统服务没有放开。
+  ...(existsSync(SDK) && { SDKROOT: SDK }),
+  // pip 默认请系统帮忙核对网站的证书，那个服务没有放开（见 sandbox.ts）。让它用自己带的那一份。
+  PIP_USE_DEPRECATED: "legacy-certs",
+};
+/** 只能上网、没有打开“放开干活”时用的：不多放开任何一个文件夹。 */
+export const noKit = { read: [] as string[], links: [] as string[], bins: [] as string[], env: BASIC as Record<string, string> };
+
 /** keep 是渐识渐行为这个项目准备的文件夹，工具要存的东西都放在那里。 */
-export function findKit(keep: string) {
+export function findKit(keep: string): typeof noKit {
   const home = homedir();
   const own = (path: string) => join(home, path);
   const folders = [...SHARED, ...OWN.map(own)].filter(existsSync);
@@ -54,10 +64,7 @@ export function findKit(keep: string) {
       ...(existsSync(sdk) && { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk }),
       ...(existsSync(own(".rustup")) && { RUSTUP_HOME: own(".rustup") }),
       ANDROID_USER_HOME: join(keep, ".android"),
-      // 平时由 xcrun 去找，它要用的系统服务没有放开。
-      ...(existsSync(SDK) && { SDKROOT: SDK }),
-      // pip 默认请系统帮忙核对网站的证书，那个服务没有放开（见 sandbox.ts）。让它用自己带的那一份。
-      PIP_USE_DEPRECATED: "legacy-certs",
+      ...BASIC,
     },
   };
 }

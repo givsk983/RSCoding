@@ -281,7 +281,7 @@ function renderSetup() {
       rows.push(settingRow(s.overview, s.overviewWhen(shortTime(overview.created_at)), button(s.showOverview, showOverview)));
     }
   }
-  if (folder) rows.push(settingRow(t.wide.title, [t.wide.note, ...(app.claudeOwn() ? [t.wide.noteOwn] : [])], wideSwitch()));
+  if (folder) rows.push(settingRow(t.wide.title, [t.wide.note, ...(app.gptOnline() ? [t.wide.noteGpt] : []), ...(app.claudeOwn() ? [t.wide.noteOwn] : [])], wideSwitch()));
   const background = board.background ? el("p", "muted excerpt", board.background) : s.noBackground;
   rows.push(
     settingRow(s.editTitle, background, button(s.edit, editBoard)),
@@ -746,7 +746,7 @@ function pathOf(idea) {
 /** “让 AI 动手”需要的东西。 */
 const context = () => ({
   data,
-  workers: app.workers(), noGpt: app.noGpt(), claudeOwn: app.claudeOwn(),
+  workers: app.workers(), noGpt: app.noGpt(), claudeOwn: app.claudeOwn(), gptOnline: app.gptOnline(),
   maxRunning: app.maxRunning(),
   modelName,
   act: (path, body = {}) => postJson(`/api/boards/${boardId}/${path}`, body),

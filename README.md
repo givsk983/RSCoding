@@ -37,7 +37,8 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 
 - AI-written code runs inside a macOS sandbox. It can only change its own copy, and it cannot read your other personal files or chat history.
 - Claude works with Claude Code's own tools and protections. Going online is checked by its automatic review first, and anything outside the copy stops and asks you. The review is done by an AI too and can be wrong. You can switch back to the stricter setup in Settings.
-- GPT and Gemini have no network access by default. Dependencies come from npm, and you are asked before they are installed unless you allowed it for that task.
+- GPT works with Codex's own tools inside the app's sandbox. It can search, open public websites and install npm dependencies by itself. It cannot reach other programs on your Mac or devices on your local network. There is no automatic review, so it could carry project content online. You can turn its network access off in Settings.
+- Gemini has no network access by default. Dependencies come from npm, and you are asked before they are installed unless you allowed it for that task.
 - A per-project switch, **放开干活** (Work freely), gives GPT and Gemini access to public websites and the developer tools on your Mac. It is off by default, and the risks are explained before you turn it on.
 
 ### One-to-one chat
@@ -81,7 +82,7 @@ To try it in a browser without building the app, run `npm start`. In this mode t
 ## Not there yet
 
 - Mac only, and Chinese interface only.
-- The workbench and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
+- The workbench, GPT's network access and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
 - Installing dependencies and previewing work for web pages and Node.js projects that use npm.
 - Android apps cannot be packaged yet.
 - It can already change its own source code, but you still have to rebuild and reinstall the app yourself afterwards.

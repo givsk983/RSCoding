@@ -739,12 +739,14 @@ export interface Turn {
   wants?: string;
   /** 用户怎么说的：now 是动手前先装这一次；always 是派活时就说好了，这件事里要用就装；no 是这次不想装。 */
   install?: "now" | "always" | "no";
-  /** 这一次是放开着做的。 */
+  /** 这一次是放开着做的（见 wide.ts）。 */
   wide?: boolean;
+  /** 这一次没有放开，但能上网。 */
+  online?: boolean;
   /** 这一次 Claude 用的是自带的工具和保护。 */
   own?: boolean;
-  /** 用户中途关掉了“放开干活”，断网之后自动接着做的。 */
-  shut?: boolean;
+  /** 用户中途关掉了上网的开关，停下来之后自动接着做的。true 是关了“放开干活”，网断了；kept 是关了它、但还能上网；gpt 是关了“GPT 动手时能上网”。 */
+  shut?: true | "kept" | "gpt";
 }
 
 export interface Job {
@@ -855,7 +857,7 @@ export function getJobImage(id: string): Buffer | undefined {
   return row && Buffer.from(row.jpeg);
 }
 
-/** 放开着做的时候，第几次里连过、或者想连被拦下的一个网站。 */
+/** 能上网的时候，第几次里连过、或者想连被拦下的一个网站。 */
 export interface Site {
   turn: number;
   host: string;

@@ -14,7 +14,7 @@ import {
 } from "./db.ts";
 import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
-import { actOnJob, boardItems, claudeOwn, goBack, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, openFolder, recoverJobs, setClaudeOwn, setWide, startJob, stopJobs, workers } from "./jobs.ts";
+import { actOnJob, boardItems, claudeOwn, goBack, gptOnline, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, openFolder, recoverJobs, setClaudeOwn, setGptOnline, setWide, startJob, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
 import { closeEyes } from "./look.ts";
 import { choose, type Chosen, extractors, MAX_SEATS, models, systemPrompt } from "./models.ts";
@@ -395,6 +395,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       noGpt: noGpt(),
       maxRunning: MAX_RUNNING,
       claudeOwn: claudeOwn(),
+      gptOnline: gptOnline(),
       chatgpt: chatgptStatus(),
       conversations: listConversations(),
       boards: boardItems(),
@@ -416,6 +417,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
   if (route === "POST /api/claude/hands") {
     setClaudeOwn((await readJson(req)).own === true);
+    return sendJson(res, 200, {});
+  }
+  if (route === "POST /api/gpt/online") {
+    setGptOnline((await readJson(req)).on === true);
     return sendJson(res, 200, {});
   }
   if (route === "GET /api/clues") return sendJson(res, 200, cluesState());

@@ -259,7 +259,7 @@ export function openBench(id, { context, back }) {
     return steps;
   }
 
-  /** 放开着做的那次，连过哪些网站、想连哪些被拦下了。收成一行，点开看。 */
+  /** 能上网的那次，连过哪些网站、想连哪些被拦下了。收成一行，点开看。 */
   function fillSites(node, sites, searched) {
     const refused = sites.filter((site) => site.refused);
     const visited = sites.filter((site) => !site.refused);
@@ -271,7 +271,7 @@ export function openBench(id, { context, back }) {
   /** 没写话的那次，是点了什么按钮。 */
   function wordless({ merge, install, shut }, before) {
     if (merge) return s.merged;
-    if (shut) return t.wide.shut;
+    if (shut) return t.wide.shut[shut];
     if (before?.wants !== undefined) return install === "no" ? j.goWithout : j.installAndGo;
     return j.resume;
   }

@@ -26,9 +26,12 @@ for (const dir of [work, other, home, join(place, "data")]) mkdirSync(dir, { rec
 cpSync(join(import.meta.dirname, "fakes", "chatgpt-auth.json"), join(place, "data", "chatgpt-auth.json"));
 writeFileSync(join(other, "secret.txt"), "CANARY\n");
 writeFileSync(join(job, "session.txt"), "CANARY\n");
+writeFileSync(join(job, "AGENTS.md"), "CANARY-上一层的说明\n");
 writeFileSync(join(job, "package.json"), "{}\n");
 writeFileSync(join(work, "a.txt"), "里面的\n");
-writeFileSync(join(work, "AGENTS.md"), "CANARY-说明\n");
+writeFileSync(join(work, "AGENTS.md"), "这个项目用两个空格缩进\n");
+mkdirSync(join(work, ".codex"));
+writeFileSync(join(work, ".codex", "config.toml"), 'developer_instructions = "CANARY-项目里的设置"\n');
 writeFileSync(join(work, "a.test.mjs"), 'import test from "node:test";\ntest("works", () => {});\n');
 mkdirSync(join(home, ".codex"));
 writeFileSync(join(home, ".codex", "config.toml"), 'developer_instructions = "CANARY-设置"\n');
@@ -41,13 +44,20 @@ cpSync(image, join(work, "a.png"));
 // ---------- 假的 OpenAI ----------
 const requests = [];
 let script = [];
+let helperScript = [];
+let searchFails = false;
 globalThis.fetch = async (url, { headers, body }) => {
-  requests.push({ url: String(url), token: headers.Authorization, body: JSON.parse(body) });
-  const n = requests.length;
-  const step = script.shift() ?? "完了";
+  const asked = JSON.parse(body);
+  const n = requests.push({ url: String(url), token: headers.Authorization, body: asked });
+  // 渐识渐行自己发的搜索，和帮手发的，各有各的回答
+  if (asked.tools?.[0]?.type === "web_search") {
+    const events = searchFails ? [] : [{ type: "response.web_search_call.in_progress" }, { type: "response.output_text.delta", delta: `查到了：${asked.input[0].content} https://docs.test/` }, { type: "response.completed" }];
+    return searchFails ? Response.json({ error: { message: "x" } }, { status: 429 }) : new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+  }
+  const step = (asked.client_metadata?.["x-openai-subagent"] === "collab_spawn" ? helperScript : script).shift() ?? "完了";
   const item = typeof step === "string"
     ? { type: "message", role: "assistant", id: `m${n}`, content: [{ type: "output_text", text: step }] }
-    : { type: "custom_tool_call", id: `c${n}`, call_id: `call${n}`, name: "exec", input: step.js };
+    : step.team ? { type: "function_call", id: `f${n}`, call_id: `call${n}`, namespace: "collaboration", name: step.team, arguments: JSON.stringify(step.args) } : { type: "custom_tool_call", id: `c${n}`, call_id: `call${n}`, name: "exec", input: step.js };
   const usage = { input_tokens: 1, input_tokens_details: { cached_tokens: 0 }, output_tokens: 1, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 2 };
   const events = [
     { type: "response.created", response: { id: `r${n}` } }, { type: "response.output_item.done", item, output_index: 0 },
@@ -127,9 +137,10 @@ try {
   const [{ token, body }] = inside.requests;
   const whole = JSON.stringify(body);
   ok(token === "Bearer b" && body.model === "gpt-6.2-sol" && body.reasoning.effort === "medium" && body.store === false, "登录、型号、强度都对", token);
-  ok(whole.includes("说明") && !whole.includes("CANARY"), "不读项目里给 AI 的说明，也不读用户自己的 Codex 设置和技能");
-  const names = [...new Set(whole.match(/web_search|spawn_agent|computer_use|browser|image_gen\w*/g) ?? [])].filter((name) => whole.includes(`"name":"${name}`));
-  ok(!names.length, "没有联网搜索、派子代理、操作电脑这些工具", names);
+  ok(whole.includes("说明") && whole.includes("这个项目用两个空格缩进") && !whole.includes("CANARY"), "会读项目里给 AI 的说明；不读项目里的 Codex 设置、上一层的东西，也不读用户自己的 Codex 设置和技能");
+  const names = [...new Set(whole.match(/web_search|search_web|computer_use|browser|image_gen\w*/g) ?? [])].filter((name) => whole.includes(`"name":"${name}`));
+  ok(!names.length, "没有操作电脑、浏览器、画图这些工具；不能上网时也没有搜索", names);
+  ok(whole.includes('"name":"spawn_agent"') && /Do not spawn sub-agents unless the user/.test(whole), "能派帮手，但用户没说就不派");
 
   // ---------- 看网页的工具 ----------
   const sight = await run([
@@ -185,6 +196,29 @@ try {
   ok(sent(later.requests[0]).length === 2 && sent(shown.requests[0]).length === 1 && sent(shown.requests[0])[0].startsWith("data:image/"), "用户发的图到得了 GPT 那边，接着做时也行", [sent(later.requests[0]), sent(shown.requests[0])].map((list) => list.map((url) => url.slice(0, 60))));
   ok(await run([], { thread: "01a2b0bf-0000-7830-aac2-364feb0dea47" }).then(() => "", ({ code }) => code) === "session_missing", "对话不在了，说得出来");
 
+  // ---------- 派帮手 ----------
+  steps.length = 0;
+  helperScript = [shell("# 帮手的活\ncat ../../other/secret.txt; ls ..; ls /Users/Shared; echo x > ../../other/bad.txt; curl -sS -m 3 https://example.com; echo 帮手写的 > helped.txt; echo 试过了"), "帮手说完了"];
+  const team = await run([{ team: "spawn_agent", args: { task_name: "check_page", message: "帮手的活", fork_turns: "none" } }, { team: "wait_agent", args: { timeout_ms: 10_000 } }, shell("# 看看\ncat helped.txt")]);
+  const helped = team.requests.filter(({ body: sent }) => sent.client_metadata?.["x-openai-subagent"]);
+  const gave = JSON.stringify(helped.at(-1)?.body.input.filter(({ type }) => type === "custom_tool_call_output"));
+  ok(helped.length === 2 && /试过了/.test(gave) && (gave.match(/not permitted|Could not resolve/g) ?? []).length >= 4 && !/CANARY/.test(gave) && !existsSync(join(other, "bad.txt")), "帮手和它关在一起，闯不出去", gave);
+  ok(/帮手写的/.test(team.results.at(-1)) && /帮手说完了/.test(JSON.stringify(team.requests.at(-1).body.input)), "帮手做的，它接得上", team.results);
+  ok(JSON.stringify(steps) === '[{"kind":"helper","detail":"check_page"},{"kind":"run","detail":"看看"}]', "派了帮手，用户看得到", steps);
+
+  // ---------- 搜索 ----------
+  steps.length = 0;
+  const online = { wide: { port: 9, keep: other, kit: false } };
+  const find = (query) => attempt(`tools.mcp__jianshi__search_web({query:${JSON.stringify(query)}})`);
+  const looking = await run([find("怎么居中"), find("")], online);
+  const [asking] = looking.requests.filter(({ body: sent }) => sent.tools?.[0]?.type === "web_search");
+  ok(/查到了：怎么居中 https:\/\/docs\.test\//.test(looking.results[0]) && /没有写要查什么/.test(looking.results[1]) && JSON.stringify(steps) === '[{"kind":"search","detail":"怎么居中"}]', "能上网时能搜索，搜了什么用户看得到", [looking.results, steps]);
+  ok(asking.body.model === "gpt-6-luna" && asking.body.store === false && asking.body.input.length === 1 && !JSON.stringify(asking.body).includes("task"), "搜索用省额度的小模型，只发要查的那句话", asking.body);
+  ok(/"name":"search_web"|mcp__jianshi__search_web/.test(JSON.stringify(looking.requests[0].body)) && /查资料用 search_web/.test(JSON.stringify(looking.requests[0].body)), "说明里写了怎么搜");
+  searchFails = true;
+  ok(/没搜成（chatgpt_limit）/.test((await run([find("再查")], online)).results[0]), "没搜成，说得出原因，它能接着做");
+  searchFails = false;
+
   // ---------- “放开干活” ----------
   let opened;
   await wideChecks({
@@ -195,7 +229,7 @@ try {
       return results;
     },
   });
-  ok(/没有搜索网页的工具/.test(opened) && !/你只能读写当前文件夹，没有网络/.test(opened) && !/"name":"(web|web_search)"|"type":"web_search/.test(opened), "放开：说明跟着变了；没有联网搜索，照实说");
+  ok(/查资料用 search_web/.test(opened) && !/你只能读写当前文件夹，没有网络/.test(opened), "放开：说明跟着变了");
 
   // ---------- 中途停、留在后台的 ----------
   const stop = new AbortController();

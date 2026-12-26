@@ -33,12 +33,16 @@ export function chosenWorker({ workers }) {
   return { model: model.id, effort: effortFor(model, "work") };
 }
 
+/** 选这一家来做的话，它碰得到哪里、能不能上网（见后台的 wide.ts）。 */
+const reachOf = (provider, { data, claudeOwn, gptOnline }) =>
+  (provider === "claude" && claudeOwn ? "own" : data.wide ? "wide" : provider === "chatgpt" && gptOnline ? "online" : "usual");
+
 /** 选谁来做，下面写清楚文件会发给谁、用谁的额度。id 是先选中谁，默认是上次选的。value 直接发给后台。 */
 export function workerPicker(context, id = chosenWorker(context).model) {
   const note = el("p", "muted small");
   const explain = (chosen) => {
     const { provider } = context.workers.find((one) => one.id === chosen);
-    note.textContent = s.privacy(t.companies[provider], s.plans[provider], context.data.wide, provider === "claude" && context.claudeOwn) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
+    note.textContent = s.privacy(t.companies[provider], s.plans[provider], reachOf(provider, context)) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
   };
   const picker = modelPicker({
     models: context.workers, place: "work", id,
@@ -50,14 +54,15 @@ export function workerPicker(context, id = chosenWorker(context).model) {
   return { nodes: [field(s.worker, row), note], get value() { return { model: picker.value.id, effort: picker.value.effort }; } };
 }
 
-/** 派活时先说好：要用依赖就直接装。每次都要自己勾，不记住。开着“放开干活”时它自己会装，不用问。 */
-export function installSwitch({ data, claudeOwn }) {
+/** 派活时先说好：要用依赖就直接装。每次都要自己勾，不记住。能上网的自己会装，不用问。 */
+export function installSwitch({ data, claudeOwn, gptOnline }) {
   if (data.wide) return { nodes: [], value: {} };
   const input = el("input");
   input.type = "checkbox";
   const label = el("label", "switch");
   label.append(input, el("span", "", s.mayInstall));
-  return { nodes: [label, el("p", "muted small", s.mayInstallNote + (claudeOwn ? s.mayInstallOwn : ""))], get value() { return { install: input.checked }; } };
+  const selves = [claudeOwn && "Claude", gptOnline && "GPT"].filter(Boolean);
+  return { nodes: [label, el("p", "muted small", s.mayInstallNote + (selves.length ? s.mayInstallSelf(selves) : ""))], get value() { return { install: input.checked }; } };
 }
 
 /** 弹出系统的选文件夹窗口。返回是否已经选好，选不成时说明原因。 */

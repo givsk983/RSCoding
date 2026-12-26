@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { mkdtemp, rm } from "node:fs/promises";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { findKit } from "./kit.ts";
+import { findKit, noKit } from "./kit.ts";
 import { dataDir, jobsDir, projectsDir } from "./paths.ts";
 import { ProviderError } from "./providers/types.ts";
 
@@ -108,10 +108,10 @@ const CODEX_RULES = `
 `;
 
 /**
- * “放开干活”时，在动手的规则上多加这些（见 gate.ts 和 kit.ts）：
+ * 能上网时（GPT 默认就能，别的要用户打开“放开干活”），在动手的规则上多加这些（见 gate.ts 和 kit.ts）：
  * - 连得上渐识渐行的转接，只有那一个端口。不放开解析域名，由转接去解析，这样也不能借着查域名把话带出去。
  * - KEEP 是渐识渐行为这个项目准备的文件夹，当作个人文件夹（HOME）用，下载的缓存都在里面。
- * - 电脑上的工具，只许看。
+ * - 电脑上的工具，只许看。打开了“放开干活”才有。
  * 系统服务（mach-lookup）一个都没有加。
  */
 function wideRules(port: number, read: string[]): string {
@@ -126,10 +126,12 @@ ${read.map((path) => `(allow file-read* (subpath ${text(path)}))\n(allow file-re
 `;
 }
 
-/** 放开干活时才有的：转接的端口，和这个项目专用的文件夹。 */
+/** 能上网时才有的：转接的端口，和这个项目专用的文件夹。 */
 export interface Wide {
   port: number;
   keep: string;
+  /** 用户为这个项目打开了“放开干活”，电脑上装好的开发工具也能用。没有就只是能上网。 */
+  kit?: boolean;
 }
 
 interface Tools {
@@ -399,11 +401,11 @@ interface Desk {
   /** 临时文件夹，和放 node、npm 的文件夹。 */
   temp: string;
   bin: string;
-  /** 放开着干活；不给就是平时的样子。 */
+  /** 能上网；不给就是不能。 */
   wide?: Wide;
 }
 
-/** 放开时另外要的环境变量：上网都走转接，缓存都放进 keep。 */
+/** 能上网时另外要的环境变量：上网都走转接，缓存都放进 keep。 */
 function wideEnv({ port, keep }: Wide, env: Record<string, string>): Record<string, string> {
   const [host, url, own] = ["127.0.0.1", `http://127.0.0.1:${port}`, "localhost,127.0.0.1,::1"];
   return {
@@ -426,7 +428,7 @@ export function linkNpm(tools: Tools, bin: string): void {
 /** 动手时都一样的规则和环境变量。 */
 function prepareDesk({ copy, temp, bin, wide }: Desk) {
   checkSandbox();
-  const kit = wide && findKit(wide.keep);
+  const kit = wide && (wide.kit ? findKit(wide.keep) : noKit);
   for (const file of kit?.links ?? []) symlinkSync(realpathSync(file), join(bin, basename(file)));
   const tools = findTools();
   if (tools) {

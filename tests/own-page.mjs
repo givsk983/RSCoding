@@ -116,6 +116,25 @@ try {
   ok((await app.get("/api/state")).claudeOwn === false, "关掉就换回以前的接法");
   const before = await offer();
   ok(before.includes("它不能联网") && !before.includes("它用自己带的工具"), "换回以前的，派活时的说明也跟着变", before);
+
+  // ---------- GPT 动手时能上网 ----------
+  const pick = async () => {
+    await offer();
+    await run('const s=[...document.querySelectorAll("dialog select")].find((n)=>[...n.options].some((o)=>o.value==="gpt-6.2-sol"));s.value="gpt-6.2-sol";s.dispatchEvent(new Event("change",{bubbles:true}))');
+    return text("dialog");
+  };
+  const online = await pick();
+  ok(online.includes("它能上网、能自己装依赖，所以有可能把项目里的内容带到网上") && online.includes("GPT 会自己装，不用打开"), "派给 GPT 时，写着它能上网和坏处", online);
+  await page.load(`${app.O}/?net#settings`);
+  const NET = SWITCH.replace("Claude 用它自带的工具", "GPT 动手时能上网");
+  await until(NET);
+  const words = await run(`return ${NET}.closest(".setting").innerText`);
+  ok(await run(`return ${NET}.checked`) === true && ["可能把项目里的内容带到网上", "没有自动审查", "动手前先关掉", "它只能改副本"].every((part) => words.replace("不像 Claude 那样有自动审查", "没有自动审查").includes(part)), "设置里有开关，好处坏处都写了", words);
+  await run(`${NET}.click()`);
+  await until(`!${NET}.checked&&!${NET}.disabled`);
+  ok((await app.get("/api/state")).gptOnline === false && (await app.get("/api/state")).claudeOwn === false, "能关掉，不碰另一个开关");
+  const offline = await pick();
+  ok(offline.includes("它不能联网") && !offline.includes("会自己装，不用打开"), "关掉后，派活时的说明也跟着变", offline);
   ok(!(await page.seen()).errors.length && !/Error/.test(app.log()), "页面和后台都没有报错", [(await page.seen()).errors, app.log()]);
 } finally {
   await page.close();

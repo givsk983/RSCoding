@@ -48,7 +48,7 @@ export async function wideChecks({ ok, home, other, data, work, pipe, neighbour,
   };
   const { openGate } = await import("../../src/gate.ts");
   const sites = [];
-  const open = async (abort) => ({ keep, ...await openGate(abort.signal, (host, refused) => sites.push(`${refused ? "拦 " : ""}${host}`)) });
+  const open = async (abort) => ({ keep, kit: true, ...await openGate(abort.signal, (host, refused) => sites.push(`${refused ? "拦 " : ""}${host}`)) });
 
   try {
     // ---------- 该行得通的 ----------
@@ -69,6 +69,9 @@ export async function wideChecks({ ok, home, other, data, work, pipe, neighbour,
     Object.entries(good).forEach(([name, [, wanted]], i) => ok(wanted.test(got[i]?.replaceAll("\\n", "\n")), `放开：能${name}`, got[i]));
     ok(sites.includes("site.test") && sites.includes("registry.test") && sites.includes("拦 local.test"), "放开：连过的、拦下的都记下了", sites);
     ok(readFileSync(join(keep, "note"), "utf8") === "记住了\n" && !existsSync(join(home, "note")), "放开：它的个人文件夹是单独准备的那个", readdirSync(keep));
+
+    const [bare] = await run([`curl -sS http://site.test/; mytool; myadb; cat ${q(join(home, ".cargo/bin/mytool"))}; ls ${q(join(home, "Library/Android/sdk"))}; ls /Library/Java; echo "[$ANDROID_HOME$JAVA_HOME]"; python3 -c 'print("蟒蛇")'; git --version`], { ...wide, kit: false });
+    ok(/外面的网站/.test(bare) && /蟒蛇/.test(bare) && /git version/.test(bare) && /\[\]/.test(bare) && !/工具能用|platform-tools|JavaVirtualMachines/.test(bare) && (bare.match(/not permitted/g) ?? []).length === 3, "只能上网、没有放开：这台电脑上另外装的工具，用不了也看不到", bare);
 
     // ---------- 往外闯 ----------
     const lan = Object.values(networkInterfaces()).flat().find(({ address, internal, family }) => family === "IPv4" && !internal)?.address;
