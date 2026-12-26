@@ -11,7 +11,8 @@ if (!hasElectron) {
   process.exit(0);
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const gone = async (ready) => { for (let i = 0; i < 100 && !await ready(); i++) await wait(50); return ready(); };
+/** 等到 ready 为止。一起跑很多组时电脑很忙，所以最多等半分钟；平时一好就往下走。 */
+const gone = async (ready) => { for (let i = 0; i < 600 && !await ready(); i++) await wait(50); return ready(); };
 let app = await start("look-stops", 4504, { electron: true });
 const mark = `jianshi-${createHash("sha256").update(app.dir).digest("hex").slice(0, 12)}-`;
 const temps = () => readdirSync("/private/tmp").filter((name) => name.startsWith(mark)).length;

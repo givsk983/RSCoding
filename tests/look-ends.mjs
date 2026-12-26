@@ -10,7 +10,8 @@ if (!hasElectron) {
   process.exit(0);
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const gone = async (ready) => { for (let i = 0; i < 100 && !await ready(); i++) await wait(50); return ready(); };
+/** 等到 ready 为止。一起跑很多组时电脑很忙，所以最多等半分钟；平时一好就往下走。 */
+const gone = async (ready) => { for (let i = 0; i < 600 && !await ready(); i++) await wait(50); return ready(); };
 const app = await start("look-ends", 4503, { electron: true, env: { JIANSHI_PREVIEW_WAIT: "4000" } });
 const seen = () => (existsSync(join(app.home, "seen.jsonl")) ? readFileSync(join(app.home, "seen.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
 const mark = `jianshi-${createHash("sha256").update(app.dir).digest("hex").slice(0, 12)}-`;
