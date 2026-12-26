@@ -1,8 +1,9 @@
-// AI 动手时停下来问用户：从它最后说的话里挑出问题，用户回答后，它在原来的对话里接着做。
+// AI 动手时停下来：有事要问用户，或者要先装依赖。从它最后说的话里挑出来，之后它在原来的对话里接着做。
 import type { Question } from "./db.ts";
 import { clip, splitMarks } from "./marks.ts";
 
 const MARK = "【要问你】";
+const INSTALL = "【要装依赖】";
 const MAX_TEXT = 200;
 const MAX_OPTION = 60;
 const MAX_OPTIONS = 4;
@@ -28,4 +29,21 @@ export function takeQuestion(text: string): { rest: string; question?: Question 
   if (!asked) return { rest };
   const options = Array.isArray(last.value?.options) ? last.value.options.map((one: unknown) => clip(one, MAX_OPTION)).filter(Boolean) : [];
   return { rest, question: { text: asked, options: [...new Set<string>(options)].slice(0, MAX_OPTIONS), note: clip(rest, MAX_NOTE) } };
+}
+
+/** 写给动手的 AI 的要装依赖的方法。 */
+export const installGuide = `要装依赖：
+你自己装不了，由应用来装。installed 不是 true，又真的用得上时（要跑的检查、构建、打开网页要用依赖，或者你往 package.json 里加了依赖），停下来让它装。写法是最后一条回复的末尾单独写一行${INSTALL}，后面跟一句话，用大白话说清楚为什么要装：
+${INSTALL}要先装好，才能跑项目自带的检查。
+- 要加依赖的，先把 package.json 写好再停；不用依赖也能做的，先做完，尽量只停一次。
+- 用不上依赖的事（例如只改文字），不要停。
+- 应用会替你装，用户没有提前答应的，会先问他。装好后你接着做，那时 installed 是 true。
+- trouble：如果有，是没装成的原因。你写错的就改好，再停下来装一次；不是你能改的，就换个办法检查，在总结里如实说明。
+- declined：如果是 true，用户这次不想装。不要再要，用别的办法检查，在总结里说明哪些没检查。动了网页、还没看过的，再打开试一次，有的不装依赖也打得开。`;
+
+/** 它是不是要先装依赖。why 是它说的理由，没说就是空的。 */
+export function takeInstall(text: string): { rest: string; why?: string } {
+  const { rest, found } = splitMarks(text, INSTALL);
+  if (!found.length) return { rest };
+  return { rest, why: clip([rest, found.at(-1)!.line].filter(Boolean).join("\n\n"), MAX_NOTE) };
 }

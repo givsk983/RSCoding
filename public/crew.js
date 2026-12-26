@@ -1,7 +1,7 @@
 // 讨论页里“后面在干活的 AI”：谁在忙什么、报告了什么问题、当场派人去处理。
 import { errorText, field, openForm, textInput } from "/dialog.js";
 import { button, el } from "/dom.js";
-import { chosenWorker, stateOf, stepText, workerPicker } from "/jobs.js";
+import { chosenWorker, doneSteps, installSwitch, isWanting, stateOf, stepText, workerPicker } from "/jobs.js";
 import t from "/strings.zh.js";
 
 const s = t.crew;
@@ -11,7 +11,11 @@ const ORDER = ["asking", "running", "ready", "stopped"];
 
 function progress(job) {
   if (job.asking) return s.asking(job.asking.text);
-  if (job.status === "running") return job.steps.length ? stepText(job.steps.at(-1)) : t.jobs.preparing;
+  if (isWanting(job)) return s.wants;
+  if (job.status === "running") {
+    const step = doneSteps(job).at(-1);
+    return step ? stepText(step) : t.jobs.preparing;
+  }
   if (job.status === "ready") return job.overlap.length ? s.clash : s.ready;
   return job.error ? errorText(new Error(job.error)) : s.stopped;
 }
@@ -67,13 +71,15 @@ export function problemCard(problem, context) {
   const same = kind !== "found" && reporter && reporter.status !== "applied";
   const withWords = (label, className) => button(label, () => {
     const worker = same ? null : workerPicker(context);
+    const install = same ? null : installSwitch(context);
     const text = textInput("", 10000, 4, kind === "decide" ? s.answerPlaceholder : s.wordsPlaceholder);
     text.required = kind === "decide";
     openForm(title, [
       ...(detail ? [el("p", "muted", detail)] : []),
       field(kind === "decide" ? s.answer : s.words, text),
       ...(worker?.nodes ?? [el("p", "muted small", s.sameCopy(context.modelName(reporter.model)))]),
-    ], () => context.act(`problems/${id}/send`, { ...(worker?.value ?? chosenWorker(context)), text: text.value }), t.jobs.go);
+      ...(install?.nodes ?? []),
+    ], () => context.act(`problems/${id}/send`, { ...(worker?.value ?? chosenWorker(context)), ...install?.value, text: text.value }), t.jobs.go);
   }, className);
 
   if (status === "open") {

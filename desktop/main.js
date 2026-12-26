@@ -3,6 +3,7 @@ import { createWriteStream, mkdirSync, readFileSync, renameSync, statSync } from
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, Menu, nativeTheme, Notification, session, shell, utilityProcess } from "electron";
+import { closeLooks, look } from "./looker.js";
 
 const root = join(import.meta.dirname, "..");
 const ORIGIN = `http://127.0.0.1:${process.env.PORT ?? 4317}`;
@@ -52,6 +53,7 @@ function startServer() {
   server.on("message", onServerMessage);
   server.on("exit", () => {
     serverRunning = false;
+    closeLooks();
     if (quitting) app.quit();
     else fail("渐识渐行的后台停了", `重新打开渐识渐行就好，聊天记录都还在。\n\n如果总是这样，原因写在这个文件的最后：\n${join(home, "log.txt")}`);
   });
@@ -81,6 +83,10 @@ async function onServerMessage(message) {
       message: message.prompt, buttonLabel: "选这个", properties: ["openDirectory", "createDirectory"],
     });
     server.postMessage({ type: "answer", id: message.id, folder: filePaths[0] });
+  } else if (message.type === "look") {
+    // 动手的 AI 在看自己做的网页，用的是看不见的窗口。
+    const seen = await look(message);
+    if (serverRunning) server.postMessage({ ...seen, type: "answer", id: message.id });
   } else if (message.type === "notify") {
     notify(message);
   } else if (message.type === "signin") {
@@ -92,7 +98,7 @@ async function onServerMessage(message) {
 const notices = new Set(); // 不留着的话会被回收，点了就没反应
 
 /** AI 做完了、有事要问、没做成时，发系统通知。用户正看着渐识渐行就不发。第一次发时，系统会问用户同不同意。 */
-function notify({ title, body, board }) {
+function notify({ title, body, board, job }) {
   if (win?.isFocused()) return;
   app.dock.bounce("informational");
   if (!Notification.isSupported()) return;
@@ -101,7 +107,7 @@ function notify({ title, body, board }) {
   notice.on("click", () => {
     forget();
     showWindow();
-    inPage(`window.dispatchEvent(new CustomEvent("open-work", { detail: ${JSON.stringify(board)} }))`);
+    inPage(`window.dispatchEvent(new CustomEvent("open-work", { detail: ${JSON.stringify({ board, job })} }))`);
   });
   notice.on("close", forget);
   notice.on("failed", (_, error) => { forget(); console.error("通知没发出去：", error); });

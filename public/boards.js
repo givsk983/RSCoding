@@ -1,13 +1,15 @@
 // “项目”页面：和几位 AI 轮流讨论，点子记成思维导图和待办（同一份数据的两种看法），
-// 派出去的 AI 做得怎么样在“进展”，文件夹和说明在“项目设置”。
+// 派出去的 AI 做得怎么样在“进展”，文件夹和说明在“项目设置”。点进一件派出去的事，就是它的工作台（bench.js）。
+import { openBench } from "/bench.js";
 import { problemCard, problemKey, renderCrew, updateCrew } from "/crew.js";
 import { ask, errorText, field, openDialog, openForm, textInput } from "/dialog.js";
 import { api, button, el, postJson, readEvents, shortTime } from "/dom.js";
-import { chooseFolder, jobButton, renderJobs, renderVersions, updateSteps } from "/jobs.js";
+import { chooseFolder, jobButton, renderJobs, renderVersions, stateOf, updateSteps } from "/jobs.js";
 import { renderMarkdown } from "/markdown.js";
 import { effortFor, modelPicker } from "/models.js";
 import { settingRow, showGeminiHelp } from "/settings.js";
 import t from "/strings.zh.js";
+import { renderOpened } from "/tryout.js";
 
 const s = t.boards;
 const page = document.getElementById("board");
@@ -23,6 +25,9 @@ let ui;             // 页面上要反复更新的部分
 let view = 0;       // 每次换页面加一，让旧的一轮不再更新页面
 let connection;     // 和后台的连接，离开页面时要断开：浏览器对同一地址只能同时开几条
 let sending = false; // 刚按下按钮，在等后台回应
+let bench;          // 打开着的工作台。去了别的标签页也留着，回来时预览还在
+let benchFrom;      // 从哪个标签页进的工作台，“返回”就回到那里
+let expected;       // 刚派出去、后台的消息还没到的那件，到了就打开它
 
 const modelName = (id) => app.models().find((model) => model.id === id)?.name ?? id;
 const codeText = (code) => errorText(new Error(code));
@@ -35,6 +40,8 @@ export function closeBoard() {
   data = null;
   sending = false;
   connection?.abort();
+  bench?.close();
+  bench = expected = null;
   document.querySelector("dialog")?.remove();
 }
 
@@ -70,8 +77,11 @@ async function watch(onReady) {
       else if (!(error instanceof TypeError)) console.error(error);
     }
     if (mine !== view) return;
-    if (data) ui.notice.replaceChildren(el("p", "error", codeText(failure)));
-    else page.replaceChildren(el("p", "error", codeText(failure)));
+    if (data) {
+      data.lost = codeText(failure);
+      ui.notice.replaceChildren(el("p", "error", data.lost));
+      renderBench();
+    } else page.replaceChildren(el("p", "error", codeText(failure)));
     onReady();
     if (failure !== "offline") return;
     await new Promise((resolve) => setTimeout(resolve, 3000));
@@ -88,15 +98,19 @@ function receive(event) {
     job.steps = event.steps;
     updateCrew(job);
     updateSteps(job);
+    if (bench?.id === job.id) bench.step();
   } else if (event.type === "jobs") {
     const stick = nearBottom();
     const before = problemKeys();
+    const { wide } = data;
     Object.assign(data, event);
+    if (data.wide !== wide) renderSetup(); // 别的头脑风暴也选了这个项目，在那边开关的
     if (problemKeys() !== before) renderMessages();
     renderWork();
     renderMap();
     if (stick) scrollToEnd();
-    app.refresh(); // 侧栏上写着几个在忙、几件等你看
+    if (expected && data.jobs.some(({ id }) => id === expected.id)) goToJob(expected.id, expected.more);
+    app.refresh().catch(() => {}); // 侧栏上写着几个在忙、几件等你看。后台正好断了的话，输入框上面会写着
   } else {
     const first = !data;
     const ended = data?.run && !event.run;
@@ -106,7 +120,7 @@ function receive(event) {
     const stick = first || nearBottom();
     render();
     if (stick) scrollToEnd();
-    if (ended) app.refresh(); // 侧栏按最近讨论的时间排序
+    if (ended) app.refresh().catch(() => {}); // 侧栏按最近讨论的时间排序
   }
 }
 
@@ -147,7 +161,6 @@ const autoSummary = () => savedSummary().on !== false;
 /** 只有一位在座时，没什么要理的。 */
 const willSummarize = () => autoSummary() && chosenSeats().length > 1 && Boolean(summarizer());
 const summaryToSend = () => { const one = summarizer(); return { id: one.id, effort: effortFor(one, "summary") }; };
-export const showWork = () => { if (data?.board) showTab("work"); };
 
 /** 谁坐在桌边，和谁来总结。 */
 function tablePicker(onChange) {
@@ -268,12 +281,36 @@ function renderSetup() {
       rows.push(settingRow(s.overview, s.overviewWhen(shortTime(overview.created_at)), button(s.showOverview, showOverview)));
     }
   }
+  if (folder) rows.push(settingRow(t.wide.title, t.wide.note, wideSwitch()));
   const background = board.background ? el("p", "muted excerpt", board.background) : s.noBackground;
   rows.push(
     settingRow(s.editTitle, background, button(s.edit, editBoard)),
     settingRow(s.remove, s.removeNote, button(t.remove, () => app.remove(), "delete")),
   );
   ui.setup.replaceChildren(...rows);
+}
+
+/** “放开干活”的开关。打开前先说清楚放开了什么、坏处是什么、什么还锁着，用户点了才算。 */
+function wideSwitch() {
+  const label = el("label", "switch");
+  const check = el("input");
+  check.type = "checkbox";
+  check.checked = data.wide;
+  check.setAttribute("aria-label", t.wide.title);
+  check.addEventListener("change", () => {
+    if (!check.checked) return quickChange("wide", { on: false });
+    check.checked = false;
+    const parts = t.wide.points.map(([title, items]) => {
+      const part = el("section", "points");
+      const list = el("ul");
+      list.append(...items.map((item) => el("li", "", item)));
+      part.append(el("h3", "", title), list);
+      return part;
+    });
+    openForm(t.wide.openTitle, [...parts, el("p", "muted small", t.wide.when)], () => change("wide", { on: true }), t.wide.open);
+  });
+  label.append(check, el("span", "", data.wide ? s.lookOn : s.lookOff));
+  return label;
 }
 
 function showOverview() {
@@ -398,15 +435,17 @@ function build() {
   const map = el("section", "map");
   const tasks = el("section", "tasks");
   const work = el("section", "work");
+  const opened = el("div", "opened");
   const jobs = el("div");
   const versions = el("div");
-  work.append(jobs, versions);
+  work.append(opened, jobs, versions);
   const setup = el("section", "setup");
+  const benchPlace = el("section", "bench-place");
   const body = el("div", "board-body");
-  body.append(talk, map, tasks, work, setup);
+  body.append(talk, map, tasks, work, setup, benchPlace);
   ui = {
     title, tabs: Object.fromEntries([...tabs.children].map((node) => [node.dataset.tab, node])), crew, scroll, messages, notice, project, note,
-    input, send, map, tasks, jobs, versions, versionsKey: "", setup, nodes: new Map(), seen: null, live: null,
+    input, send, map, tasks, opened, jobs, versions, versionsKey: "", setup, benchPlace, nodes: new Map(), seen: null, live: null,
   };
   page.replaceChildren(head, body);
   showTab("talk");
@@ -415,6 +454,42 @@ function build() {
 function showTab(tab) {
   page.dataset.tab = tab;
   for (const node of Object.values(ui.tabs)) node.setAttribute("aria-pressed", String(node.dataset.tab === tab));
+  // 记在网址里，刷新后还在这一页。
+  history.replaceState(null, "", `#board/${boardId}${tab === "bench" ? `/${bench.id}` : ""}`);
+}
+
+// ---------- 工作台 ----------
+
+/** 打开一件事的工作台。more 见 bench.js 的 enter。刚派出去的，等后台说有这件事了再打开。 */
+function goToJob(id, more) {
+  expected = null;
+  if (!data?.board) return;
+  if (!data.jobs.some((job) => job.id === id)) return void (expected = { id, more });
+  if (page.dataset.tab !== "bench") benchFrom = page.dataset.tab;
+  if (bench?.id !== id) {
+    bench?.close();
+    bench = openBench(id, { context, back: () => showTab(benchFrom) });
+    ui.benchPlace.replaceChildren(bench.node);
+  }
+  showTab("bench");
+  bench.enter({ ...more, backTo: s.tabs[benchFrom] });
+}
+
+function renderBench() {
+  if (!bench) return;
+  if (data.jobs.some(({ id }) => id === bench.id)) return bench.render(page.dataset.tab === "bench");
+  // 收起了、不要了，或者跟着退回版本一起收起了。
+  const open = page.dataset.tab === "bench";
+  bench.close();
+  bench = null;
+  if (open) showTab("work");
+}
+
+/** 从系统通知、或者刷新页面进来。那件事可能已经收起了，就看“进展”。 */
+export function showWork(job) {
+  if (!data?.board) return;
+  showTab("work");
+  if (data.jobs.some(({ id }) => id === job)) goToJob(job);
 }
 
 /** AI 的发言，不算总结。 */
@@ -679,9 +754,16 @@ const context = () => ({
     await change("folder", {});
     return Boolean(data?.board?.folder);
   },
-  goToJob: (id) => {
+  goToJob,
+  goToOpened: () => {
     showTab("work");
-    point(ui.jobs.querySelector(`[data-job="${id}"]`));
+    point(ui.opened);
+  },
+  /** 只是页面自己记的东西变了，重画“进展”和工作台。 */
+  redraw: () => {
+    if (!data?.board) return;
+    renderProgress();
+    renderBench();
   },
   goToProblem: (id) => {
     showTab("talk");
@@ -712,15 +794,19 @@ function renderWork() {
   renderCrew(ui.crew, context());
   renderTasks();
   renderProgress();
+  renderBench();
   const open = data.problems.filter(({ status }) => status === "open").length;
   ui.tabs.talk.textContent = open ? s.talkWaiting(open) : s.tabs.talk;
-  const asking = data.jobs.filter((job) => job.asking).length;
+  const asking = data.jobs.filter((job) => stateOf(job) === "asking").length;
   const waiting = data.jobs.filter(({ status }) => status === "ready").length;
   ui.tabs.work.textContent = asking ? s.workAsking(asking) : waiting ? s.workWaiting(waiting) : s.tabs.work;
 }
 
 function renderProgress() {
   const { jobs, versions } = data;
+  const opened = renderOpened(context());
+  ui.opened.hidden = !opened.length;
+  ui.opened.replaceChildren(...opened);
   ui.jobs.replaceChildren(...(jobs.length ? renderJobs(context()) : [el("p", "muted blank", t.jobs.none)]));
   // 版本没变就不重画，免得冲掉正在看的提示。
   const key = JSON.stringify(versions);

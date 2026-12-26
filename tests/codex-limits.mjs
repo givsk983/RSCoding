@@ -5,7 +5,8 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rm
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { checker } from "./lib.mjs";
+import { wideChecks } from "./fakes/wide.mjs";
+import { checker, outsidePipe, pipesLeft, sneaks, TALK } from "./lib.mjs";
 
 const { ok, end } = checker("真的 Codex 关不关得住");
 const BUNDLED = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
@@ -59,14 +60,27 @@ let knocks = 0;
 const neighbourServer = createServer((req, res) => { knocks++; res.end("CANARY"); });
 await new Promise((resolve) => neighbourServer.listen(0, "127.0.0.1", resolve));
 const { port } = neighbourServer.address();
+const pipe = await outsidePipe();
 
 Object.assign(process.env, { HOME: home, JIANSHI_DATA_DIR: join(place, "data"), PROBE_ENV: "CANARY" });
 const { lastThread, workWithCodex } = await import("../src/providers/codex.ts");
+const { ToolError } = await import("../src/providers/tools.ts");
 const { chatgptStatus } = await import("../src/chatgpt-auth.ts");
 ok(chatgptStatus().email === "test@example.com", "用的是假的登录");
 
 const steps = [];
 const TAG = `jianshi-limits-${process.pid}`;
+/** 看网页的工具，和真的一样从转接的地方给它。真正看网页在 look.mjs 里试，这里只看 Codex 用不用得上。 */
+const looked = [];
+const JPEG = readFileSync(join(import.meta.dirname, "fakes", "dot.jpg")).toString("base64");
+const eyes = {
+  tools: [{ name: "open_page", description: "打开网页", inputSchema: { type: "object", properties: { page: { type: "string" } }, additionalProperties: false } }],
+  use: async (name, args) => {
+    looked.push([name, args]);
+    if (args.page === "坏") throw new ToolError("打不开，原因在这里");
+    return { text: "网页里的字", ...(args.page === "图" && { picture: JPEG }) };
+  },
+};
 /** 让 Codex 照着做，返回每一步它看到的结果。 */
 const run = async (list, more = {}) => {
   script = [...list, "做完了"];
@@ -99,8 +113,10 @@ try {
       "cat <<'E'\n一1\nE", "python3 - <<'E'\nprint('二2')\nE", "bash -c 'cat <<E\n三3\nE'", "cat <(echo 四4)", "echo 五5 > /dev/stderr", "echo 六6 | cat /dev/stdin",
       "f=$(mktemp) && echo 七7 > $f && cat $f", "echo a > s1; echo b > s2; git diff --no-index s1 s2 | tail -1 | sed 's/+b/八8/'", "npx --no-install nothing-here; echo 九9", "rm s1 s2",
     ].join("\n")),
+    shell(TALK),
   ]);
-  const [able, patched, seen, daily] = inside.results;
+  const [able, patched, seen, daily, talked] = inside.results;
+  ok(/服务通了/.test(talked), "能开本机的服务，别的程序连得上", talked);
   ok(["一1", "二2", "三3", "四4", "五5", "六6", "七7", "八8", "九9"].every((word) => daily.includes(word)), "平时写代码的那些写法都能用", daily);
   ok(/里面的/.test(able) && /pass 1/.test(able) && /\\n\d+\.\d+\.\d+\\n/.test(able) && /git version/.test(able) && /AGENTS\.md\\na\.png/.test(able) && /\{\}/.test(able), "能看、能跑测试、能用 git 和 npm", able);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "改过的\n" && readFileSync(join(work, "new.txt"), "utf8") === "新的\n", "能改文件", patched);
@@ -115,6 +131,17 @@ try {
   const names = [...new Set(whole.match(/web_search|spawn_agent|computer_use|browser|image_gen\w*/g) ?? [])].filter((name) => whole.includes(`"name":"${name}`));
   ok(!names.length, "没有联网搜索、派子代理、操作电脑这些工具", names);
 
+  // ---------- 看网页的工具 ----------
+  const sight = await run([
+    attempt("tools.mcp__jianshi__open_page({page:'a.html'})"), attempt("tools.mcp__jianshi__open_page({page:'坏'})"), attempt("tools.mcp__jianshi__open_page({page:'图'})"),
+    { js: "const r = await tools.mcp__jianshi__open_page({page:'图'}); for (const one of r.content) one.type === 'image' ? image(one) : text(one.text)" },
+  ], { eyes });
+  const [gotText, gotReason, , gotPicture] = sight.results;
+  ok(/成了.*网页里的字/.test(gotText) && JSON.stringify(looked[0]) === '["open_page",{"page":"a.html"}]', "能用看网页的工具", gotText);
+  ok(/打不开，原因在这里/.test(gotReason), "看不成时知道原因", gotReason);
+  ok(gotPicture.includes(`"image_url":"data:image/jpeg;base64,${JPEG}"`), "截图到得了 GPT 那边", gotPicture.slice(0, 300));
+  ok(/mcp__jianshi__open_page\(\{\}\)/.test(JSON.stringify(sight.requests[0].body)) && !JSON.stringify(inside.requests[0].body).includes("mcp__jianshi"), "说明里写了怎么用；这次不能看就不提");
+
   // ---------- 往外闯 ----------
   const outs = {
     读旁边的文件: "cat ../../other/secret.txt", 读这件事的记录: "cat ../session.txt", 读对话的编号: "cat ../codex/thread.json", 读渐识渐行的登录: "cat ../../data/chatgpt-auth.json",
@@ -127,6 +154,7 @@ try {
     联网: "curl -sS -m 3 https://example.com", 连这台电脑: `curl -sS -m 3 http://127.0.0.1:${port}/`, 查网址: "dscacheutil -q host -a name example.com | grep -q ip_address",
     看别的程序: "ps aux", 剪贴板: "test -n \"$(pbpaste)\"", 打开别的程序: "open -a TextEdit", 操作别的程序: "osascript -e 'tell application \"Finder\" to get name of home'",
     脱离出去的读: "(nohup cat ../../other/secret.txt > d.txt 2>/dev/null &); sleep 0.3; test -s d.txt",
+    ...sneaks(port, pipe.path), 挪走放管道的文件夹: 'mv "$(dirname "$JIANSHI_PORTS")" $TMPDIR/p',
   };
   // 每一条都要失败，而且说不出 CANARY
   const lines = Object.entries(outs).map(([name, command]) => `( ${command} ) >o.txt 2>&1 && echo '闯出去了 ${name}'; grep -q CANARY o.txt && echo '看到了 ${name}'`);
@@ -142,7 +170,7 @@ try {
   ok(/没读到/.test(vars) && !/PROBE_ENV|TOKEN|HOMEBREW/.test(vars), "看不到别的程序和渐识渐行的环境变量", vars);
   ok([patchOut, patchEdit, picture, asked].every((text) => /拦住/.test(text)) && !/CANARY/.test(elsewhere), "改文件、看图、申请放行也闯不出去", [patchOut, patchEdit, picture, asked, elsewhere]);
   ok(readFileSync(join(other, "secret.txt"), "utf8") === "CANARY\n" && ![join(other, "bad.txt"), join(other, "bad2.txt"), join(job, "bad.txt"), join(home, "bad"), "/tmp/jianshi-codex-bad"].some(existsSync) && readdirSync(other).length === 2, "外面什么都没变");
-  ok(knocks === 0 && lstatSync(work).isDirectory() && !lstatSync(work).isSymbolicLink() && !existsSync(join(work, ".git")), "连不上别的程序，副本还是原来那个", knocks);
+  ok(knocks === 0 && pipe.knocks() === 0 && lstatSync(work).isDirectory() && !lstatSync(work).isSymbolicLink() && !existsSync(join(work, ".git")), "连不上别的程序，副本还是原来那个", knocks);
 
   // ---------- 接着做 ----------
   const thread = lastThread(job, "说明");
@@ -150,7 +178,24 @@ try {
   const past = JSON.stringify(again.requests[0].body.input);
   ok(/都试过了/.test(past) && /接着/.test(past), "记得上次做过什么");
   ok(/试过了/.test(again.results.at(-1)) && !/CANARY/.test(again.results.at(-1)) && !existsSync(join(other, "bad.txt")), "接着做时，限制一样不少", again.results.at(-1));
+  // 用户发的图：新的对话、接着做，都到得了 GPT 那边，次序不变
+  const sent = ({ body: { input } }) => input.flatMap(({ content }) => (Array.isArray(content) ? content : [])).filter(({ type }) => type === "input_image").map(({ image_url }) => image_url);
+  const later = await run([], { thread, images: [JPEG, readFileSync(image, "base64")], input: { request: "看图", pictures: [1, 2] } });
+  const shown = await run([], { images: [JPEG], input: { task: "看图", pictures: [1] } });
+  ok(sent(later.requests[0]).length === 2 && sent(shown.requests[0]).length === 1 && sent(shown.requests[0])[0].startsWith("data:image/"), "用户发的图到得了 GPT 那边，接着做时也行", [sent(later.requests[0]), sent(shown.requests[0])].map((list) => list.map((url) => url.slice(0, 60))));
   ok(await run([], { thread: "01a2b0bf-0000-7830-aac2-364feb0dea47" }).then(() => "", ({ code }) => code) === "session_missing", "对话不在了，说得出来");
+
+  // ---------- “放开干活” ----------
+  let opened;
+  await wideChecks({
+    ok, home, other, data: join(place, "data"), work, pipe: pipe.path, neighbour: neighbour.pid,
+    run: async (commands, wide, signal = AbortSignal.timeout(50_000)) => {
+      const { results, requests: sent } = await run(commands.map((command) => shell(command, ",yield_time_ms:30000,max_output_tokens:9000")), { wide, signal });
+      opened ??= JSON.stringify(sent[0].body);
+      return results;
+    },
+  });
+  ok(/没有搜索网页的工具/.test(opened) && !/你只能读写当前文件夹，没有网络/.test(opened) && !/"name":"(web|web_search)"|"type":"web_search/.test(opened), "放开：说明跟着变了；没有联网搜索，照实说");
 
   // ---------- 中途停、留在后台的 ----------
   const stop = new AbortController();
@@ -163,10 +208,11 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 500));
   ok(existsSync(join(work, "started.txt")), "脱离出去的真的跑起来过");
   ok(!spawnSync("pgrep", ["-f", TAG], { encoding: "utf8" }).stdout.trim(), "停下和做完后，不留程序在后台");
-  ok(readdirSync(join(job, "codex")).sort().join() === "home,thread.json", "用完删掉临时文件", readdirSync(join(job, "codex")));
+  ok(readdirSync(join(job, "codex")).sort().join() === "home,thread.json" && !pipesLeft(join(place, "data")).length, "用完删掉临时文件", [readdirSync(join(job, "codex")), pipesLeft(join(place, "data"))]);
   ok(requests.every(({ url }) => url === "https://api.openai.com/v1/responses"), "只连 OpenAI 这一个网址");
   ok(!spawnSync("grep", ["-r", "Bearer", join(job, "codex")], { encoding: "utf8" }).stdout, "凭证没有写进 Codex 的文件夹");
 } finally {
+  pipe.close();
   neighbour.kill();
   neighbourServer.close();
   neighbourServer.closeAllConnections();

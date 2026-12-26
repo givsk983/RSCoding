@@ -1,5 +1,5 @@
 // 副本里装依赖：用户点了头才装，只装在副本里，装好后 AI 能用；装不上时说得清原因。用本地的小包，不联网。
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checker, leftovers, nodeProject, openProject, pack, start } from "./lib.mjs";
 
@@ -106,7 +106,12 @@ const told = await attempt(edit("package-lock.json",
   'o.packages["node_modules/x"]={resolved:"https://registry.npmjs.org/x/-/x.tgz",hasInstallScript:true};o.packages["node_modules/y"]={resolved:"https://a.b/y.tgz",os:["win32"]}'), false);
 ok(told.count === 2 && told.hosts.join() === "registry.npmjs.org" && told.skipped.join() === "x", "说得出从哪下载、哪些脚本不跑", told);
 
-// 装到一半停掉
+// 采用过的，装好的留了一份，再派的活抄来就能用
+const ready = await work('w("b.txt","1")');
+ok(ready.job().tryout.deps === "done" && installed(ready) && ready.job().changes.length === 1, "装过一次，再派的活不用再装", ready.job().tryout);
+await ready.act("discard");
+// 装到一半停掉。留的那一份先拿走，不然不用装
+for (const name of readdirSync(join(app.dir, "projects"))) rmSync(join(app.dir, "projects", name, "open", "deps.json"), { force: true });
 const three = await work('w("b.txt","1")');
 await three.act("install");
 await three.until(({ tryout }) => tryout.doing === "installing");

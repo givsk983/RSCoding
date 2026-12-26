@@ -26,7 +26,7 @@ if (isOpen(target) || (!process.argv[2] && isOpen(OLD))) {
 }
 
 // 只带运行要用的文件。聊天记录和登录凭证在 data 里，绝不能打包进去。
-const wanted = /^\/(package\.json|(src|public)(\/.*)?|desktop(\/main\.js)?)$/;
+const wanted = /^\/(package\.json|(src|public)(\/.*)?|desktop(\/(main|looker|reader)\.js)?)$/;
 const reason = "你选了这里的项目文件夹时，AI 要先复制一份才能看和修改。";
 
 const temp = mkdtempSync(join(tmpdir(), "jianshi-build-"));

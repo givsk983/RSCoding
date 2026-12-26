@@ -53,7 +53,7 @@ const one = await send(`脚本:await sh("cat a.txt","看看 a 文件");await r("
 ok(one.status === "ready" && one.turns[0].summary === "改好了。\n\n1. 打开 a.txt" && one.model === GEMINI && one.effort === "high", "做完，只留最后的总结", one);
 ok(one.changes.map(({ path }) => path).sort().join() === "a.txt,新 文件/b.txt" && readFileSync(join(folder, "a.txt"), "utf8") === "一\n", "只改了副本", one.changes);
 const steps = watching.all.filter(({ type, id }) => type === "step" && id === one.id).at(-1).steps;
-ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"read","detail":"a.txt"},{"kind":"edit","detail":"a.txt"},{"kind":"edit","detail":"新 文件/b.txt"}]', "进度写得明白", steps);
+ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"read","detail":"a.txt"},{"kind":"say","detail":"中途说一句"},{"kind":"edit","detail":"a.txt"},{"kind":"edit","detail":"新 文件/b.txt"},{"kind":"say","detail":"改好了。\\n\\n1. 打开 a.txt"}]', "进度写得明白，中途说的话也在", steps);
 const [first] = calls();
 const settings = JSON.parse(after(first, "--settings"));
 ok(after(first, "--model") === "gemini-4-hydrogen-high" && first.args.includes("--no-server") && !first.args.some((arg) => /dangerously|auto/.test(arg)), "型号和强度", first.args);
@@ -131,7 +131,7 @@ const again = async (text, more) => {
 };
 for (const [code, message] of Object.entries(messages).filter(([code]) => code !== "gemini_limit")) seen[code] = (await again(`脚本:fail(${JSON.stringify(message)})`)).error;
 ok(Object.entries(seen).every(([code, got]) => code === got), "每种错都认得", seen);
-ok((await again(`脚本:for(let i=0;i<200;i++)await r("half.txt")`)).error === "job_too_long", "做太多步就停下", find(two.id).error);
+ok((await again(`脚本:for(let i=0;i<200;i++)await r("half.txt")`)).status === "ready" && calls().at(-1).args.includes("--conversation") && calls().at(-1).input.interrupted === true, "做太多步就先停下，自动接着原来那段对话做完", [find(two.id).error, calls().at(-1).input]);
 ok((await again(`脚本:own("run_command","ERROR");own("search_web","ACTIVE")`)).status === "ready", "硬要用没有的工具，不要紧", find(two.id).error);
 ok((await again(`脚本:own("search_web");await sleep(8000)`)).error === "gemini_tool", "自带的工具真的用成了，马上停", find(two.id).error);
 ok((await again(`脚本:own("invoke_subagent","DONE","subagent");await sleep(8000)`)).error === "gemini_tool", "派了子代理，也马上停", find(two.id).error);
@@ -144,12 +144,13 @@ mode("ok");
 
 // ---------- 额度用完，换一个 AI 接着做 ----------
 const claude = () => app.calls().filter(({ args }) => args.includes("--permission-mode"));
-await again("你来", { model: "claude-sonnet-5-6", effort: "low" });
+await again("你来", { model: "claude-sonnet-5-6", effort: "low", images: [readFileSync(join(import.meta.dirname, "fakes", "dot.jpg"), "base64")] });
 const { args, text } = claude().at(-1);
 ok(find(two.id).model === "claude-sonnet-5-6" && find(two.id).status === "ready" && args.includes("--session-id") && JSON.parse(text).earlier.length === turn - 1 && find(two.id).changes.some(({ path }) => path === "half.txt"), "换成 Claude 接着做，之前的要求和改动都在", find(two.id));
 ok(await wait(() => saved().every((ids) => ids === latest)) && !existsSync(threadOf(two.id)), "换了一家，旧的对话删掉", saved());
 await again("再换回来", { model: GEMINI, effort: "medium" });
 ok(!calls().at(-1).args.includes("--conversation") && calls().at(-1).input.earlier.at(-1).summary, "换回 Gemini，不接旧的对话", calls().at(-1).args);
+ok(calls().at(-1).input.unseen === 1 && !JSON.stringify(calls().at(-1).input).includes('"pictures"'), "Gemini 看不了图，告诉它有一张没看到", calls().at(-1).input);
 await again("换 GPT", { model: "gpt-6.2-sol", effort: "medium" });
 ok(find(two.id).status === "ready" && !existsSync(threadOf(two.id)), "也能换成 GPT", find(two.id));
 await again("同一家", { model: GEMINI, effort: "medium" });

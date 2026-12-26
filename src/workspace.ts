@@ -6,13 +6,16 @@
 //   done   采用时真正改到项目里的文件：before 是改之前，after 是改之后，撤销时用
 //   next   撞车后重新准备的副本，准备好了就换掉上面几个
 //   show   预览时运行的那一份，关掉预览就删（见 preview.ts）
+//   look   AI 自己看网页时，从 work 抄出来的那一份，看完就删（见 look.ts）
 //   session.txt 和 Claude Code 说过的几段对话的编号（见 providers/claude-sessions.ts）
 //   codex/      GPT 动手时，Codex 的设置和说过的话（见 providers/codex.ts）
 //   gemini/     Gemini 动手时，那段对话的编号和临时文件（见 providers/gemini-work.ts）
+//   claude/     Claude 动手时的临时文件，做完就删（见 providers/claude.ts）
 //   deps.json 装依赖时记下的（见 deps.ts），依赖本身在 work/node_modules
 //   git    只用来列文件的空 git 仓库，不会动用户自己的 git
 //   package.json  空的。Node 会往上层文件夹找它，找到这里就停，不会因为更上层不许读而报错
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -210,6 +213,16 @@ export async function collectChanges(jobDir: string): Promise<Change[]> {
   return changes;
 }
 
+/** AI 到现在一共改成了什么样。前后两次一样，就是中间没有往前推进。 */
+export async function markChanges(jobDir: string): Promise<string> {
+  const hash = createHash("sha256");
+  for (const { path, kind } of await collectChanges(jobDir)) {
+    hash.update(`${JSON.stringify([path, kind])}\n`);
+    if (kind !== "deleted") hash.update(await readFile(join(jobDir, "result", path)));
+  }
+  return hash.digest("hex");
+}
+
 /** 渐识渐行自己在副本里换了一个文件（补好的锁文件），也算进这次的改动。返回新的改动列表。 */
 export async function addChange(jobDir: string, changes: Change[], path: string): Promise<Change[]> {
   const [base, work, result] = ["base", "work", "result"].map((name) => join(jobDir, name));
@@ -247,10 +260,19 @@ export function finished(jobDir: string, changes: Change[]): Map<string, string>
   return files;
 }
 
-/** 照采用之后的样子摆出一份，放进 dir。 */
-export async function layOut(jobDir: string, changes: Change[], dir: string): Promise<void> {
+/** AI 还在做的时候，副本里现在有哪些文件。哪些算数，和它做完时一样（见 collectChanges）。from 是从 work 抄出来的那一份。 */
+export async function unfinished(jobDir: string, from: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const path of new Set([...filesIn(join(jobDir, "base")), ...await listFiles(from, jobDir)])) {
+    if (await fileAt(from, path)) files.set(path, join(from, path));
+  }
+  return files;
+}
+
+/** 照上面这样的一份清单摆出来，放进 dir。 */
+export async function layOut(files: Map<string, string>, dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
-  for (const [path, from] of finished(jobDir, changes)) await copy(from, join(dir, path));
+  for (const [path, from] of files) await copy(from, join(dir, path));
 }
 
 // ---------- 采用、撤销 ----------
@@ -456,6 +478,15 @@ export async function freshen(folder: string, jobDir: string, changes: Change[])
   }
   await collectChanges(next);
   return clashes;
+}
+
+/** 装依赖时补的锁文件只在副本里。项目里的锁文件没变过的话，换成新的副本时带上它，不然每次都要重新补、重新装。 */
+export async function keepLocks(jobDir: string): Promise<void> {
+  const next = join(jobDir, "next");
+  for (const name of LOCKS) {
+    if (!await fileAt(join(jobDir, "work"), name) || await same(join(jobDir, "base"), join(jobDir, "work"), name)) continue;
+    if (await same(join(jobDir, "base"), join(next, "base"), name)) await copy(join(jobDir, "work", name), join(next, "work", name));
+  }
 }
 
 /** 把准备好的 next 换进来。没有就什么都不做。 */

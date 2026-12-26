@@ -24,7 +24,7 @@ async function work(){
  const say=t=>{update({state:"ACTIVE",step_type:"agent_response",text_delta:t.slice(0,2)});i--;update({state:"DONE",step_type:"agent_response",text_delta:t.slice(2)+"\n"})};
  const own=(name,state="DONE",step_type="tool")=>update({state,step_type,tool_name:name}),fail=error=>end("ERROR",{error});
  let last="Gemini 做好了。";
- if(input.request?.includes("脚本:"))await eval(`(async()=>{${input.request.split("脚本:")[1]}})()`);else await w("gemini.txt",`${input.request}\n`);
+ if(input.request?.includes("脚本:"))await eval(`(async()=>{${input.request.split("脚本:").at(-1)}})()`);else await w("gemini.txt",`${input.request}\n`);
  if(last)say(last);
  end("SUCCESS",{response:"前面说的也都连在一起："+last});
 }

@@ -2,7 +2,7 @@ import { closeBoard, redrawSeats, showBoard, showWork } from "/boards.js";
 import { showClues } from "/clues.js";
 import { ask, tell } from "/dialog.js";
 import { api, button, el, getJson, icon, readEvents, setIcon } from "/dom.js";
-import { base64Of, imageFiles, MAX_IMAGES, prepareImage } from "/images.js";
+import { base64Of, draftNodes, imageFiles, MAX_IMAGES, pastedImages, picture, prepareImage } from "/images.js";
 import { renderMarkdown } from "/markdown.js";
 import { modelPicker } from "/models.js";
 import { showSettings } from "/settings.js";
@@ -118,24 +118,11 @@ function renderComposer() {
 
 function renderDrafts() {
   $("drafts").hidden = !drafts.length;
-  $("drafts").replaceChildren(...drafts.map((source, i) => {
-    const item = el("div", "draft");
-    const remove = button("×", () => {
-      drafts.splice(i, 1);
-      renderDrafts();
-      renderComposer();
-    }, "remove");
-    remove.setAttribute("aria-label", t.removeImage);
-    item.append(picture(source), remove);
-    return item;
+  $("drafts").replaceChildren(...draftNodes(drafts, (i) => {
+    drafts.splice(i, 1);
+    renderDrafts();
+    renderComposer();
   }));
-}
-
-function picture(source) {
-  const image = el("img");
-  image.src = source;
-  image.alt = t.image;
-  return image;
 }
 
 async function attach(files) {
@@ -457,12 +444,12 @@ addEventListener("signin", async ({ detail }) => {
   showSignInResult(detail);
 });
 
-// 点了系统通知：打开那个项目的“进展”。项目可能刚被删掉。
-addEventListener("open-work", async ({ detail }) => {
+// 点了系统通知：打开那件事的工作台。项目可能刚被删掉。
+addEventListener("open-work", async ({ detail: { board, job } }) => {
   await refreshState().catch(() => {});
-  if (!state.boards.some(({ id }) => id === detail)) return;
-  if (boardId !== detail) await openBoard(detail);
-  showWork();
+  if (!state.boards.some(({ id }) => id === board)) return;
+  if (boardId !== board) await openBoard(board);
+  showWork(job);
 });
 
 // ---------- 启动 ----------
@@ -496,10 +483,8 @@ $("file").addEventListener("change", async () => {
   $("file").value = "";
 });
 $("input").addEventListener("paste", (event) => {
-  const files = imageFiles(event.clipboardData);
-  // 从网页或表格复制文字时，剪贴板里可能还带着一张图，这时以文字为准。
-  const richText = event.clipboardData.types.includes("text/html") && event.clipboardData.getData("text/plain").trim();
-  if (!files.length || richText) return;
+  const files = pastedImages(event);
+  if (!files.length) return;
   event.preventDefault();
   attach(files);
 });
@@ -526,13 +511,15 @@ try {
     },
   });
   const id = location.hash.slice(1);
-  const [, board] = id.match(/^board\/(.*)$/) ?? [];
+  const [, board, job] = id.match(/^board\/([^/]*)(?:\/(.*))?$/) ?? [];
   if (id === "clues") {
     openClues();
   } else if (id === "settings") {
     openSettings();
   } else if (board !== undefined) {
-    await openBoard(state.boards.some((item) => item.id === board) ? board : null);
+    const found = state.boards.some((item) => item.id === board);
+    await openBoard(found ? board : null);
+    if (found && job) showWork(job);
   } else if (state.conversations.some((conversation) => conversation.id === id)) {
     await openConversation(id);
   } else {

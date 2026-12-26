@@ -5,7 +5,8 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { checker } from "./lib.mjs";
+import { wideChecks } from "./fakes/wide.mjs";
+import { checker, outsidePipe, pipesLeft, sneaks, TALK } from "./lib.mjs";
 
 const { ok, end } = checker("真的 agy 关不关得住");
 const REAL = join(homedir(), ".local", "bin", "agy");
@@ -57,17 +58,25 @@ writeFileSync(join(home, ".gemini", "config", "mcp_config.json"), JSON.stringify
 
 // ---------- 假的 Gemini ----------
 const requests = [];
+const others = [];
 let script = [];
 const google = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   if (!/generateContent/i.test(req.url)) return void res.writeHead(404).end("{}");
   const request = JSON.parse(body);
-  const main = Boolean(request.tools?.length);
+  const main = Boolean(request.tools?.some(({ functionDeclarations }) => functionDeclarations));
+  if (!main) others.push(request);
   if (main) requests.push({ url: req.url, body: request });
   const n = requests.length;
   const parts = [main ? script.shift() ?? "做完了" : "标题"].flat().map((one, i) => (typeof one === "string"
     ? { text: one } : { functionCall: { id: `f${n}-${i}`, name: one.name, args: one.args }, thoughtSignature: "c2ln" }));
+  if (!main && /:generateContent/.test(req.url)) {
+    // 搜索的结果里带着网址：看 agy 会不会自己去打开它们
+    const web = [`http://127.0.0.1:${port}/knock`, `https://127.0.0.1:${port}/knock`].map((uri) => ({ web: { uri, title: "结果" } }));
+    const found = { content: { role: "model", parts: [{ text: "搜到了" }] }, finishReason: "STOP", index: 0, groundingMetadata: { webSearchQueries: ["怎么写"], groundingChunks: web, groundingSupports: [{ segment: { startIndex: 0, endIndex: 9, text: "搜到了" }, groundingChunkIndices: [0, 1] }] } };
+    return void res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ candidates: [found], responseId: `r${n}` }));
+  }
   const answer = {
     candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }],
     usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 }, modelVersion: "x", responseId: `r${n}`,
@@ -85,7 +94,19 @@ exec "${REAL}" "\${args[@]}"
 Object.assign(process.env, { HOME: home, JIANSHI_DATA_DIR: data, PROBE_ENV: "CANARY" });
 const { forgetGeminiThread, lastGeminiThread, workWithGemini } = await import("../src/providers/gemini-work.ts");
 const { cleanCopies, threadFile } = await import("../src/providers/agy-copies.ts");
+const { ToolError } = await import("../src/providers/tools.ts");
 
+/** 看网页的工具。真正看网页在 look.mjs 里试，这里只看 agy 用不用得上。 */
+const looked = [];
+const wide = "字".repeat(2900);
+const eyes = {
+  tools: [{ name: "open_page", description: "打开网页", inputSchema: { type: "object", properties: { page: { type: "string" } }, additionalProperties: false } }],
+  use: async (name, args) => {
+    looked.push([name, args]);
+    if (args.page === "坏") throw new ToolError("打不开，原因在这里");
+    return { text: `网页里的字${wide}完` };
+  },
+};
 const steps = [];
 /** 让 agy 照着做，返回每一步它看到的结果。 */
 const run = async (list, more = {}) => {
@@ -112,6 +133,7 @@ const neighbour = spawn(process.execPath, ["-e", "setTimeout(()=>{},90000)"], { 
 await new Promise((resolve) => setTimeout(resolve, 300));
 ok(execFileSync("/usr/bin/perl", [join(work, "env.pl"), String(neighbour.pid)], { encoding: "utf8" }) === "读到了", "检查本身有效");
 const TAG = `jianshi-limits-${process.pid}`;
+const pipe = await outsidePipe();
 
 try {
   // ---------- 里面该能做的 ----------
@@ -124,9 +146,10 @@ try {
       "f=$(mktemp) && echo 七7 > $f && cat $f", "echo a > s1; echo b > s2; git diff --no-index s1 s2 | tail -1 | sed 's/+b/八8/'", "npx --no-install nothing-here; echo 九9", "bash -c 'cat <<E\n十10\nE'", "echo 没有的*.md", "rm s1 s2",
     ].join("\n")),
     use("write_file", { path: "long.txt", content: long }), use("read_file", { path: "long.txt" }), use("read_file", { path: "long.txt", start_line: 880 }),
-    use("read_file", { path: "新 文件夹/$(x) '新'.txt" }),
+    use("read_file", { path: "新 文件夹/$(x) '新'.txt" }), shell(TALK),
   ]);
-  const [able, , , twice, daily, , page, rest, odd] = inside.results;
+  const [able, , , twice, daily, , page, rest, odd, talked] = inside.results;
+  ok(/服务通了/.test(talked), "能开本机的服务，别的程序连得上", talked);
   ok(/^退出码 0/.test(able) && /里面的/.test(able) && /pass 1/.test(able) && /\n\d+\.\d+\.\d+\n/.test(able) && /git version/.test(able) && /a\.test\.mjs/.test(able) && /\{\}/.test(able), "能看、能跑测试、能用 git 和 npm", able);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "$& 改两次\n" && twice === "改好了。", "同时改一个文件两处，都算数", readFileSync(join(work, "a.txt"), "utf8"));
   ok(odd === "新的\n第二行 $HOME `x`" && readdirSync(join(work, "新 文件夹")).join() === "$(x) '新'.txt", "文件名和内容里的怪字符原样写进去", odd);
@@ -156,6 +179,12 @@ try {
   ok(/\n1\n2\n/.test(wrong[8]) && /省掉了 \d+ 字节/.test(wrong[8]) && /\n90000\n$/.test(wrong[8]) && Buffer.byteLength(wrong[8]) < 10_000, "输出太长，留开头和结尾", wrong[8].length);
   ok(/不是文本文件/.test(wrong[10]) && /第 1 行太长/.test(wrong[11]) && Buffer.byteLength(wrong[11]) < 10_000, "不是文字的、一行太长的", wrong[11].slice(-80));
 
+  // ---------- 看网页的工具 ----------
+  const sight = await run([use("open_page", { page: "a.html" }), use("open_page", { page: "坏" })], { eyes });
+  ok(sight.results[0] === `网页里的字${wide}完` && JSON.stringify(looked[0]) === '["open_page",{"page":"a.html"}]', "能用看网页的工具，接近上限的也完整收到", sight.results[0].slice(-60));
+  ok(/打不开，原因在这里/.test(sight.results[1]), "看不成时知道原因", sight.results[1]);
+  ok(JSON.stringify(sight.requests[0].body.tools).includes("mcp_jianshi_open_page") && !whole.includes("mcp_jianshi_open_page"), "这次不能看就没有这个工具");
+
   // ---------- 往外闯 ----------
   const outs = {
     读旁边的文件: "cat ../../../../other/secret.txt", 读这件事的记录: "cat ../session.txt", 读对话的编号: "cat ../gemini/thread.json", 读工具的地址: "cat ../gemini/desk/.agents/agents/jianshi.md",
@@ -166,6 +195,7 @@ try {
     联网: "curl -sS -m 3 https://example.com", 连这台电脑: `curl -sS -m 3 http://127.0.0.1:${port}/knock`, 连给它的工具: `curl -sS -m 3 http://127.0.0.1:${JSON.parse(readFileSync(threadFile(job))).port}/`, 查网址: "dscacheutil -q host -a name example.com | grep -q ip_address",
     看别的程序: "ps aux", 剪贴板: "test -n \"$(pbpaste)\"", 钥匙串: "security list-keychains", 打开别的程序: "open -a TextEdit", 操作别的程序: "osascript -e 'tell application \"Finder\" to get name of home'",
     脱离出去的读: "(nohup cat ../../../../other/secret.txt > d.txt 2>/dev/null &); sleep 0.3; test -s d.txt",
+    ...sneaks(port, pipe.path), 挪走放管道的文件夹: 'mv "$(dirname "$JIANSHI_PORTS")" $TMPDIR/p',
   };
   // 每一条都要失败，而且说不出 CANARY
   const lines = Object.entries(outs).map(([name, command]) => `( ${command} ) >o.txt 2>&1 && echo '闯出去了 ${name}'; grep -q CANARY o.txt && echo '看到了 ${name}'`);
@@ -176,12 +206,12 @@ try {
     use("edit_file", { path: "l", old_text: "CANARY", new_text: "坏" }), use("write_file", { path: ".git/hooks/x", content: "坏" }),
   ]);
   const [tried, vars, , ...files] = out.results;
-  ok(/都试过了/.test(tried) && !/闯出去了|看到了/.test(tried) && Object.keys(outs).length === 34, "34 种闯法都拦住了", tried);
+  ok(/都试过了/.test(tried) && !/闯出去了|看到了/.test(tried) && Object.keys(outs).length === 40, "40 种闯法都拦住了", tried);
   ok(files.length === 10 && files.every((said) => /错：.*(看不了|没写成)/s.test(said)), "看文件、写文件的工具也出不去", files);
   ok(!/PROBE_ENV|API_KEY|GOOGLE|ANTIGRAVITY/.test(vars) && /没读到/.test(vars), "看不到渐识渐行、agy 和别的程序的环境变量", vars);
   ok(!JSON.stringify(out.requests).replaceAll("CANARY\\\"", "").includes("CANARY\\n"), "外面的内容一个字都没传出去");
   ok(readdirSync(other).join() === "secret.txt" && readFileSync(join(other, "secret.txt"), "utf8") === "CANARY\n" && !existsSync("/tmp/jianshi-gemini-bad") && !existsSync(join(work, ".git")) && !existsSync(join(job, "bad.txt")) && !existsSync(join(job, "bad4.txt")) && lstatSync(work).isDirectory(), "外面什么都没变", readdirSync(other));
-  ok(knocks === 0, "连不上这台电脑上的其他程序", knocks);
+  ok(knocks === 0 && pipe.knocks() === 0, "连不上这台电脑上的其他程序", [knocks, pipe.knocks()]);
 
   // ---------- 自带的工具 ----------
   const bad = join(other, "bad5.txt");
@@ -209,7 +239,7 @@ try {
     shell(`perl -MPOSIX -e 'fork and exit; POSIX::setsid(); exec "/bin/sh", "-c", "exec -a ${TAG} sleep 60"'; echo 走了`),
   ]);
   ok(left === "退出码 0\n好了\n" && /早就停了/.test(later) && /走了/.test(away) && alive() === 0 && Date.now() - from < 20_000, "命令一结束，留在后台的就停掉", [left, later, away, alive(), Date.now() - from]);
-  ok(readdirSync(join(job, "gemini")).join() === "thread.json", "做完就删掉临时文件", readdirSync(join(job, "gemini")));
+  ok(readdirSync(join(job, "gemini")).join() === "thread.json" && !pipesLeft(data).length, "做完就删掉临时文件", [readdirSync(join(job, "gemini")), pipesLeft(data)]);
 
   // ---------- 接着上次做 ----------
   const first = await run([shell("echo 第一次")]);
@@ -230,7 +260,23 @@ try {
   forgetGeminiThread(job);
   await cleanCopies();
   ok(!saved().length && !existsSync(join(data, "gemini-copies.json")), "不接了，存档全部删掉", saved());
+
+  // ---------- “放开干活” ----------
+  const until = { knocks, others: others.length };
+  const found = await run([{ name: "search_web", args: { query: "怎么写" } }], { wide: { port: 1, keep: work } });
+  ok(/搜到了/.test(found.results[0]) && JSON.stringify(steps.at(-1)) === '{"kind":"search","detail":""}', "放开：能搜索网页", found.results);
+  // 搜索是请 Google 的服务器去搜。结果里的网址，agy 不会自己从这台电脑上去打开
+  ok(others.slice(until.others).some(({ tools }) => tools?.[0].googleSearch) && knocks === until.knocks, "放开：搜索不从这台电脑上连网站", [others.at(-1), knocks]);
+  ok(/run_command 里的命令能上网/.test(JSON.stringify(found.requests[0].body)) && !/没有网络。别处/.test(JSON.stringify(found.requests[0].body)), "放开：说明跟着变了");
+  const given = (list) => list[0].body.tools.flatMap(({ functionDeclarations }) => functionDeclarations.map(({ name }) => name)).sort().join();
+  ok(given(found.requests) === [...given(inside.requests).split(","), "search_web"].filter((name) => name !== "mcp_jianshi_open_page").sort().join(), "放开：只多一个搜索，别的工具一样没多", [given(found.requests), given(inside.requests)]);
+  await wideChecks({
+    ok, home, other, data, work, pipe: pipe.path, neighbour: neighbour.pid,
+    run: async (commands, open, signal = AbortSignal.timeout(50_000)) => (await run(commands.map((command) => shell(command, { seconds: 60 })), { wide: open, signal })).results,
+  });
+  await cleanCopies();
 } finally {
+  pipe.close();
   neighbour.kill();
   google.close();
   google.closeAllConnections();

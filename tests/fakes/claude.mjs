@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 const args=process.argv.slice(2),model=args[args.indexOf("--model")+1],sys=args[args.indexOf("--system-prompt")+1];
 const fs=await import("node:fs");let raw="";for await(const c of process.stdin)raw+=c;
-const text=JSON.parse(raw).message.content.at(-1).text;
-fs.appendFileSync(process.env.HOME+"/calls.jsonl",JSON.stringify({tool:"claude",model,sys,text,args,env:Object.keys(process.env)})+"\n");
+const content=JSON.parse(raw).message.content,text=content.at(-1).text,pictures=content.slice(0,-1).map(({source})=>source.data);
+fs.appendFileSync(process.env.HOME+"/calls.jsonl",JSON.stringify({tool:"claude",model,sys,text,pictures,args,env:Object.keys(process.env)})+"\n");
 const out=o=>console.log(JSON.stringify(o));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const say=async s=>{for(const p of s.match(/[\s\S]{1,12}/g)){out({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:p}}});await sleep(15)}};
@@ -20,6 +20,11 @@ if(args.includes("--permission-mode")){
  if(resumed&&!fs.existsSync(P+"/"+sid+".jsonl")){console.error("No conversation found with session ID: "+sid);out({type:"result",subtype:"error_during_execution",is_error:true});process.exit(1)}
  if(sid){for(const d of [P,C+"/file-history/"+sid,C+"/session-env/"+sid])fs.mkdirSync(d,{recursive:true});fs.appendFileSync(P+"/"+sid+".jsonl",JSON.stringify(input)+"\n")}
  const {writeFileSync:w,readFileSync:r,rmSync,mkdirSync,symlinkSync,existsSync}=fs,tool=(name,i)=>out({type:"assistant",message:{content:[{type:"tool_use",name,input:i}]}}),cwd=process.cwd(),q=input.request;
+ // 看网页的工具：和真的一样，照 --mcp-config 里的网址去要。看到的都记进 seen.jsonl
+ const mcp=of("--mcp-config")&&JSON.parse(of("--mcp-config")).mcpServers.jianshi;let n=0;
+ const rpc=async(method,params)=>(await(await fetch(mcp.url,{method:"POST",body:JSON.stringify({jsonrpc:"2.0",id:++n,method,params})})).json()).result;
+ const see=async(name,i={})=>{tool("mcp__jianshi__"+name,i);const {content:[{text},pic],isError}=await rpc("tools/call",{name,arguments:i});fs.appendFileSync(process.env.HOME+"/seen.jsonl",JSON.stringify({name,i,text,isError,picture:pic?.data})+"\n");return text};
+ const open=(i)=>see("open_page",i),use=(steps,i)=>see("use_page",{...(steps&&{steps}),...i});
  tool("Read",{file_path:cwd+"/index.html"});await sleep(40);
  const text=t=>out({type:"assistant",message:{content:[{type:"text",text:t}]}}),H=process.env.HOME,done=t=>{out({type:"result",subtype:"success",is_error:false,result:t});process.exit(0)};
  if(input.merge){
@@ -32,10 +37,15 @@ if(args.includes("--permission-mode")){
    if(how==="blocked"&&existsSync(path+".mine"))fs.renameSync(path+".mine",path.replace(/(\.\w+)?$/,"-新$1"))
   }
   done("合好了，两边都留着。")}
- if(q.includes("脚本:")){const rm=rmSync,mv=fs.renameSync,ex=existsSync,mk=p=>mkdirSync(p,{recursive:true}),until=async f=>{while(!ex(H+"/"+f))await sleep(20)};let last="做好了。";const say2=t=>{last=t};
-  await eval("(async()=>{"+q.split("脚本:")[1]+"})()");done(last)}
+ // 没说话、只是接着做的时候，照 next 里写好的一条一条做
+ const N=H+"/next.json",next=!q&&existsSync(N)?JSON.parse(r(N,"utf8")):[],code=q.includes("脚本:")?q.split("脚本:").at(-1):next.shift();if(!q&&code!==undefined)w(N,JSON.stringify(next));
+ if(code!==undefined){const rm=rmSync,mv=fs.renameSync,ex=existsSync,mk=p=>mkdirSync(p,{recursive:true}),until=async f=>{while(!ex(H+"/"+f))await sleep(20)};let last="做好了。";const say2=t=>{last=t};
+  await eval("(async()=>{"+code+"})()");done(last)}
  if(q.includes("慢")){tool("Bash",{command:"sleep",description:"慢慢做"});await sleep(8000)}
- if(q.includes("到上限")){w("half.txt","半成品");out({type:"result",subtype:"error_max_turns",is_error:true});process.exit(1)}
+ const limit=()=>{out({type:"result",subtype:"error_max_turns",is_error:true});process.exit(1)};
+ // limits 里写着还要到几次上限；“原地”是到了上限也什么都没改
+ if(existsSync(H+"/limits")){const[n,how]=r(H+"/limits","utf8").split(" ");if(+n){w(H+"/limits",(n-1)+" "+how);if(how!=="原地")w("half.txt","做到 "+n);limit()}}
+ if(q.includes("到上限")){w("half.txt","半成品");limit()}
  if(q.includes("额度")){out({type:"result",subtype:"success",is_error:true,result:"You've hit your usage limit"});process.exit(1)}
  if(!q.includes("什么都不改")){
   if(q.includes("大小写")){fs.renameSync("Readme.md","README.md")}

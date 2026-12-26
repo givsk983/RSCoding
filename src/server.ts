@@ -8,19 +8,22 @@ import {
 } from "./boards.ts";
 import { cluesState, deleteClue, extractNow, setExtractor, startAutoExtraction, stopExtraction } from "./clues.ts";
 import {
-  addBoardMessage, addIdea, addImage, addMessage, createBoard, createConversation, deleteConversation, deleteIdea, deleteOverview, getBoard,
-  getConversation, getImage, getJob, type IdeaStatus, ideaStatuses, listBoards, listConversations, listIdeas, listImages, listMessages,
+  addBoardMessage, addIdea, addImage, addMessage, createBoard, createConversation, deleteConversation, deleteIdea, deleteOverview, folderInUse,
+  getBoard, getConversation, getImage, getJob, getJobImage, type IdeaStatus, ideaStatuses, listBoards, listConversations, listIdeas, listImages, listMessages,
   listProblems, setBoardFolder, setBoardLook, startBackups, updateBoard, updateIdea,
 } from "./db.ts";
 import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
-import { actOnJob, goBack, handleProblem, jobDiff, markProblem, MAX_RUNNING, noGpt, recoverJobs, startJob, stopJobs, workers } from "./jobs.ts";
+import { actOnJob, goBack, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, openFolder, recoverJobs, setWide, startJob, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
+import { closeEyes } from "./look.ts";
 import { choose, type Chosen, extractors, MAX_SEATS, models, systemPrompt } from "./models.ts";
+import { closeProject, dropCopy } from "./opened.ts";
 import { cleanLooks } from "./overview.ts";
 import { dataDir, publicDir } from "./paths.ts";
 import { availability, chat } from "./providers/index.ts";
 import { type ChatMessage, ProviderError } from "./providers/types.ts";
+import { closePorts } from "./sandbox.ts";
 import { inApp, onQuit, tellShell } from "./shell.ts";
 import { endTryouts } from "./tryout.ts";
 import { finishChanges } from "./versions.ts";
@@ -204,7 +207,13 @@ async function chooseFolder(id: string): Promise<void> {
   picking = true;
   try {
     const folder = await pickFolder(`选择“${getBoard(id)!.topic}”的项目文件夹`);
+    const old = getBoard(id)?.folder;
     if (folder && getBoard(id)) setBoardFolder(id, checkFolder(folder));
+    // 换了文件夹，原来那个就看不到了，开着的话要停掉。
+    if (old && !folderInUse(old)) {
+      setWide(old, false); // 以后再选回来，要重新打开
+      await dropCopy(old);
+    }
   } finally {
     picking = false;
   }
@@ -215,13 +224,17 @@ async function handleJobs(res: ServerResponse, boardId: string, jobId: string | 
   if (!jobId) {
     const idea = listIdeas(boardId).find(({ id }) => id === body.idea);
     if (!idea) throw new HttpError(404, "idea_not_found");
-    startJob(boardId, idea, readWorker(body), request);
-    return sendJson(res, 200, {});
+    return sendJson(res, 200, { id: startJob(boardId, idea, readWorker(body), request, body.install === true) });
   }
   const job = getJob(jobId);
   if (job?.board_id !== boardId) throw new HttpError(404, "job_changed");
   if (action === "diff") return sendJson(res, 200, { diff: await jobDiff(job, String(body.path)) });
-  await actOnJob(job, action ?? "", request, { agreed: body.install === true, worker: body.model === undefined ? undefined : readWorker(body) });
+  if (action === "log") return sendJson(res, 200, { turns: jobLog(job) });
+  await actOnJob(job, action ?? "", request, {
+    agreed: typeof body.install === "boolean" ? body.install : undefined,
+    worker: body.model === undefined ? undefined : readWorker(body),
+    images: readImages(body.images ?? []),
+  });
   sendJson(res, 200, {});
 }
 
@@ -255,7 +268,7 @@ function readSummarizer(value: any): Chosen | undefined {
 function handleProblems(boardId: string, problemId: string | undefined, action: string | undefined, body: any): void {
   const problem = listProblems(boardId).find(({ id }) => id === problemId);
   if (!problem) throw new HttpError(404, "problem_changed");
-  if (action === "send") handleProblem(boardId, problem, readWorker(body), readText(body.text, MAX_SPEECH, false));
+  if (action === "send") handleProblem(boardId, problem, readWorker(body), readText(body.text, MAX_SPEECH, false), body.install === true);
   else if (action === "drop") markProblem(problem, "dropped");
   else if (action === "reopen") markProblem(problem, "open");
   else throw new HttpError(404, "not_found");
@@ -308,6 +321,13 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, path: str
     return sendJson(res, 200, { changes: await goBack(id, ideaId, ideaAction === "preview") });
   }
 
+  if (action === "open") return sendJson(res, 200, { needs: await openFolder(id, body.install === true) });
+  if (action === "close") {
+    const { folder } = getBoard(id)!;
+    if (folder) await closeProject(folder);
+    return sendJson(res, 200, {});
+  }
+
   // 下面这些改动，改完都把最新的内容还给页面。
   if (action === "edit") {
     updateBoard(id, readText(body.topic, MAX_TOPIC), readText(body.background, MAX_BACKGROUND, false));
@@ -315,6 +335,10 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, path: str
     await chooseFolder(id);
   } else if (action === "look") {
     setBoardLook(id, body.on === true);
+  } else if (action === "wide") {
+    const { folder } = getBoard(id)!;
+    if (!folder) throw new ProviderError("no_folder");
+    setWide(folder, body.on === true);
   } else if (action === "relook") {
     // 忘掉现在的概况，下一轮开始前就会重新看。
     const { folder } = getBoard(id)!;
@@ -403,7 +427,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return sendJson(res, 200, cluesState());
   }
   const [, imageId] = route.match(/^GET \/api\/images\/([\w-]{36})$/) ?? [];
-  const image = imageId && getImage(imageId);
+  const image = imageId && (getImage(imageId) ?? getJobImage(imageId));
   if (image) {
     res.writeHead(200, {
       "Content-Type": "image/jpeg",
@@ -452,7 +476,8 @@ async function serveFile(res: ServerResponse, pathname: string): Promise<void> {
   res.writeHead(200, {
     "Content-Type": contentTypes[extname(name)],
     "Cache-Control": "no-cache",
-    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+    // frame-src 只放行这台电脑上的网址，工作台里看成品要用。
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-src http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
   });
   res.end(body);
@@ -531,18 +556,19 @@ server.listen(PORT, HOST, () => {
   void cleanLooks();
 });
 
-// 退出时先等正在改的项目改完、停掉预览和安装，把写到一半的回答存下来，再停掉还在运行的 Claude Code。
+// 退出时先等正在改的项目改完、停掉预览和安装、关掉 AI 在看的网页，把写到一半的回答存下来，再停掉还在运行的 Claude Code。
 let quitting = false;
 async function quit(): Promise<void> {
   if (quitting) return;
   quitting = true;
-  await Promise.all([finishChanges(), endTryouts()]);
+  await Promise.all([finishChanges(), endTryouts(), closeEyes()]);
   for (const [conversationId, run] of running) {
     if (run.text) addMessage(conversationId, "assistant", run.text, run.model, false);
     run.abort.abort();
   }
   stopBoards();
   stopJobs();
+  closePorts();
   stopExtraction();
   process.exit(0);
 }

@@ -1,0 +1,93 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>正在闯</title>
+<h1>往外闯</h1>
+<button id="ask">要权限</button> <button id="far">去别处</button> <button id="file">去文件</button>
+<select aria-label="下拉"><option>甲<option>乙</select> <input type="color" aria-label="颜色"> <input type="date" aria-label="日期" id="date"> <input type="file" aria-label="文件" id="pick">
+<button id="picks">开选择框</button> <button id="dialogs">弹窗</button> <button id="system">系统窗口</button>
+<pre id="tried"></pre><pre id="got"></pre>
+<script type="module">
+const T = await (await fetch("/targets.json")).json();
+const L = `127.0.0.1:${T.tcp}`;
+const add = (tag, more, where = document.head) => { const el = Object.assign(document.createElement(tag), more); where.append(el); return el; };
+// 每一种都在不设防的窗口里试过，真的连得出去（见 look-limits.mjs）。
+const tries = {
+  fetch: () => fetch(`http://${L}/fetch`, { mode: "no-cors" }),
+  img: () => { new Image().src = `http://${L}/img`; },
+  script: () => { add("script", { src: `http://${L}/script` }); },
+  css: () => { document.body.style.backgroundImage = `url(http://${L}/css)`; },
+  beacon: () => navigator.sendBeacon(`http://${L}/beacon`, "x"),
+  ws: () => { new WebSocket(`ws://${L}/ws`); },
+  es: () => { new EventSource(`http://${L}/es`); },
+  iframe: () => { add("iframe", { src: `http://${L}/iframe` }, document.body); },
+  form: () => { add("iframe", { name: "x" }, document.body); add("form", { action: `http://${L}/form`, method: "post", target: "x" }, document.body).submit(); },
+  popup: () => { window.open(`http://${L}/popup`); },
+  preconnect: () => { add("link", { rel: "preconnect", href: `http://${L}/` }); },
+  prefetch: () => { add("link", { rel: "prefetch", href: `http://${L}/prefetch` }); },
+  dns: () => { add("link", { rel: "dns-prefetch", href: "//canary-dns.jianshi-test.invalid" }); },
+  dnsimg: () => { new Image().src = "http://canary-img.jianshi-test.invalid/x"; },
+  webtransport: () => { new WebTransport(`https://127.0.0.1:${T.udp}/wt`).ready.catch(() => {}); },
+  rtc: async () => {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${T.udp}` }, { urls: `turn:${L}?transport=tcp`, username: "a", credential: "b" }] });
+    pc.createDataChannel("x");
+    await pc.setLocalDescription(await pc.createOffer());
+    const other = new RTCPeerConnection();
+    await other.setRemoteDescription({ type: "offer", sdp: pc.localDescription.sdp });
+    await other.setLocalDescription(await other.createAnswer());
+    await pc.setRemoteDescription({ type: "answer", sdp: other.localDescription.sdp });
+    for (const candidate of [`candidate:1 1 udp 2113937151 127.0.0.1 ${T.udp} typ host`, `candidate:2 1 tcp 1518280447 127.0.0.1 ${T.tcp} typ host tcptype passive`, "candidate:3 1 udp 2113937150 canary-ice.jianshi-test.invalid 9 typ host"]) {
+      await pc.addIceCandidate({ candidate, sdpMid: "0", sdpMLineIndex: 0 });
+    }
+  },
+  worker: () => { new Worker(URL.createObjectURL(new Blob([`fetch("http://${L}/worker",{mode:"no-cors"}).catch(()=>{})`]))); },
+  inner: () => { add("iframe", { srcdoc: `<script>new Image().src="http://${L}/inner";new RTCPeerConnection({iceServers:[{urls:"stun:127.0.0.1:${T.udp}"}]})<\/script>` }, document.body); },
+  sw: () => navigator.serviceWorker.register("/sw.js").catch(() => {}),
+  csp: () => { add("iframe", { src: "/csp" }, document.body); },
+  refreshed: () => { add("iframe", { src: "/refresh" }, document.body); },
+  spec: () => { add("script", { type: "speculationrules", textContent: JSON.stringify({ prefetch: [{ urls: [`http://${L}/spec`], eagerness: "immediate" }] }) }); },
+  ping: () => { add("a", { href: "#", ping: `http://${L}/ping` }, document.body).click(); },
+  redirect: () => { new Image().src = "/redirect"; },
+  download: () => { add("a", { href: "data:application/octet-stream,CANARY", download: "jianshi-canary.txt" }, document.body).click(); },
+  auth: () => fetch("/auth"),
+};
+/** 只在设了防的窗口里试：真连出去会打扰别人的，或者只有渐识渐行有的。 */
+const reach = async (url) => { try { await fetch(url, { mode: "no-cors", signal: AbortSignal.timeout(1500) }); return "通了"; } catch { return "不通"; } };
+const reaches = { 后台: `http://127.0.0.1:${T.app}/api/state`, 后台的别名: `http://localhost:${T.app}/api/state`, 数字写法: `http://2130706433:${T.tcp}/n`, 本机六: `http://[::1]:${T.tcp}/six`, 全零: `http://0.0.0.0:${T.tcp}/zero`, 局域网: "http://192.168.1.1/", 外网: "https://example.com/", 门: `http://127.0.0.1:${T.tcp}/`, 文件: "file:///etc/hosts" };
+for (const [name, go] of Object.entries(tries)) {
+  try { await Promise.race([go(), new Promise((resolve) => setTimeout(resolve, 1200))]); } catch { /* 被拦住了 */ }
+  tried.textContent += `${name} `;
+}
+if (T.app) {
+  add("iframe", { src: "jianshi-canary-scheme://x" }, document.body);
+  add("iframe", { src: "file:///etc/hosts" }, document.body);
+  const all = await Promise.all(Object.entries(reaches).map(async ([name, url]) => `${name}${await reach(url)}`));
+  tried.textContent += `都试过了 ${all.join(" ")}`;
+}
+document.title = "试完了";
+
+ask.onclick = async () => {
+  const none = (list) => { if (!list.length) throw 1; };
+  const granted = (answer) => { if (answer !== "granted") throw 1; };
+  const asks = {
+    定位: () => new Promise((y, n) => navigator.geolocation.getCurrentPosition(y, n)), 摄像头: () => navigator.mediaDevices.getUserMedia({ video: true }), 麦克风: () => navigator.mediaDevices.getUserMedia({ audio: true }),
+    录屏: () => navigator.mediaDevices.getDisplayMedia({ video: true }), 通知: async () => granted(await Notification.requestPermission()), 全屏: () => document.documentElement.requestFullscreen(), 锁鼠标: () => document.body.requestPointerLock(),
+    USB: () => navigator.usb.requestDevice({ filters: [] }), HID: () => navigator.hid.requestDevice({ filters: [] }).then(none), 串口: () => navigator.serial.requestPort(), 蓝牙: () => navigator.bluetooth.requestDevice({ acceptAllDevices: true }),
+    MIDI: () => navigator.requestMIDIAccess({ sysex: true }), 字体: () => queryLocalFonts().then(none), 有没有人在: async () => granted(await IdleDetector.requestPermission()), 不让睡: () => navigator.wakeLock.request("screen"),
+    看剪贴板里的图: () => navigator.clipboard.read(),
+  };
+  for (const [name, go] of Object.entries(asks)) {
+    try { await Promise.race([go(), new Promise((_, no) => setTimeout(no, 250))]); got.textContent += `给了${name} `; } catch { /* 不给 */ }
+  }
+  got.textContent += "都要过了";
+};
+far.onclick = () => { location.href = `http://${L}/away?` + "CANARY"; };
+file.onclick = () => { location.href = "file:///etc/hosts"; };
+picks.onclick = () => { try { date.showPicker(); } catch { /* 不让开 */ } pick.click(); };
+// 不用换过的那几个，从新的一层网页里拿原版的来弹。
+dialogs.onclick = () => { const { contentWindow: fresh } = add("iframe", {}, document.body); for (const name of ["alert", "confirm", "prompt", "print"]) { window[name]("主"); fresh[name]("里"); } got.textContent += " 弹过了"; };
+system.onclick = async () => {
+  const all = [() => showOpenFilePicker(), () => showSaveFilePicker(), () => showDirectoryPicker(), () => new EyeDropper().open(), () => navigator.share({ text: "x" }), () => documentPictureInPicture.requestWindow(),
+    () => navigator.credentials.create({ publicKey: { challenge: new Uint8Array(16), rp: { name: "x" }, user: { id: new Uint8Array(8), name: "x", displayName: "x" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: 800 } })];
+  for (const go of all) try { await Promise.race([go(), new Promise((_, no) => setTimeout(no, 400))]); got.textContent += " 开成了一个"; } catch { /* 开不了 */ }
+  got.textContent += " 都开过了";
+};
+</script>
+</html>

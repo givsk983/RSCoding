@@ -1,18 +1,18 @@
-// 待办里的“让 AI 动手”：交代任务、看进度、看改动、采用和撤销。
+// 派给 AI 的事：交代任务、“进展”里的卡片、历史版本。每件事自己的一页在 bench.js。
 import { ask, errorText, field, openDialog, openForm, textInput } from "/dialog.js";
 import { button, el, shortTime } from "/dom.js";
 import { renderMarkdown } from "/markdown.js";
+import { base64Of } from "/images.js";
 import { effortFor, modelPicker } from "/models.js";
 import t from "/strings.zh.js";
-import { renderTryout } from "/tryout.js";
+import { installNotes, openProject } from "/tryout.js";
 
 const s = t.jobs;
 const WORKER_KEY = "jianshi.worker";
 const SHOWN_STEPS = 6;
 
-const diffs = new Map();    // 已经取回来的改动对比，重画时不用再取
-const errors = new Map();   // 每个任务最近一次操作的报错
-const openFiles = new Set();
+/** 每件事最近一次操作的报错。后台的变化会让页面重画，所以记下来；又做了一次之后就不算数了。 */
+const errors = new Map();
 
 /**
  * “让 AI 做”的按钮。已经交给 AI、还没处理完的不能再交一次。
@@ -38,7 +38,7 @@ export function workerPicker(context, id = chosenWorker(context).model) {
   const note = el("p", "muted small");
   const explain = (chosen) => {
     const { provider } = context.workers.find((one) => one.id === chosen);
-    note.textContent = s.privacy(t.companies[provider], s.plans[provider]) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
+    note.textContent = s.privacy(t.companies[provider], s.plans[provider], context.data.wide) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
   };
   const picker = modelPicker({
     models: context.workers, place: "work", id,
@@ -48,6 +48,16 @@ export function workerPicker(context, id = chosenWorker(context).model) {
   row.append(...picker.nodes);
   explain(id);
   return { nodes: [field(s.worker, row), note], get value() { return { model: picker.value.id, effort: picker.value.effort }; } };
+}
+
+/** 派活时先说好：要用依赖就直接装。每次都要自己勾，不记住。开着“放开干活”时它自己会装，不用问。 */
+export function installSwitch({ data }) {
+  if (data.wide) return { nodes: [], value: {} };
+  const input = el("input");
+  input.type = "checkbox";
+  const label = el("label", "switch");
+  label.append(input, el("span", "", s.mayInstall));
+  return { nodes: [label, el("p", "muted small", s.mayInstallNote)], get value() { return { install: input.checked }; } };
 }
 
 /** 弹出系统的选文件夹窗口。返回是否已经选好，选不成时说明原因。 */
@@ -65,27 +75,118 @@ export async function chooseFolder(context) {
 function openStart(idea, context) {
   const extra = textInput("", 10000, 4, s.extraPlaceholder);
   const worker = workerPicker(context);
+  const install = installSwitch(context);
   openForm(s.startTitle(idea.text), [
     el("p", "muted", s.how(context.maxRunning)),
     field(s.extra, extra),
     ...worker.nodes,
-  ], () => context.act("jobs", { idea: idea.id, ...worker.value, text: extra.value }), s.go);
+    ...install.nodes,
+  ], async () => {
+    const { id } = await context.act("jobs", { idea: idea.id, ...worker.value, ...install.value, text: extra.value });
+    context.goToJob(id);
+  }, s.go);
 }
 
 /** “进展”里正在处理的任务，一件一张卡片。 */
 export const renderJobs = (context) => context.data.jobs.map((job) => card(job, context));
 
+/** 停下来要装依赖，在等用户点头。理由可能是空的。 */
+export const isWanting = ({ wants }) => typeof wants === "string";
 /** 现在怎么样了。停下来问用户的，单独算一种。 */
-export const stateOf = (job) => (job.asking ? "asking" : job.status);
+export const stateOf = (job) => (job.asking || isWanting(job) ? "asking" : job.status);
 
 export const stepText = ({ kind, detail }) => s.steps[kind](detail);
+/** 做过的步骤，不算它中途说的话。 */
+export const doneSteps = ({ steps }) => steps.filter(({ kind }) => kind !== "say");
 
-const stepRows = ({ steps }) =>
-  (steps.length ? steps.slice(-SHOWN_STEPS).map((step) => el("li", "", stepText(step))) : [el("li", "", s.preparing)]);
+const stepRows = (job) => {
+  const steps = doneSteps(job);
+  return steps.length ? steps.slice(-SHOWN_STEPS).map((step) => el("li", "", stepText(step))) : [el("li", "", s.preparing)];
+};
 
 /** 只换掉正在做的那几步，不重画整张卡片，免得打断用户点按钮。 */
 export const updateSteps = (job) =>
   document.querySelector(`[data-job="${job.id}"] .steps`)?.replaceChildren(...stepRows(job));
+
+// ---------- 对一件事的操作，卡片和工作台共用 ----------
+
+export const errorOf = ({ id, turns }) => (errors.get(id)?.turn === turns.length ? errors.get(id).text : "");
+
+/** 返回做成了没有。没做成的，原因由 errorOf 给出。 */
+export async function operate(job, context, action, body) {
+  errors.delete(job.id);
+  try {
+    await context.act(`jobs/${job.id}/${action}`, body);
+    return true;
+  } catch (failure) {
+    // 采用时撞车的，页面上会写着是哪些文件、怎么办，不用再报一遍。
+    if (action !== "apply" || !failure.files) {
+      errors.set(job.id, { turn: job.turns.length, text: errorText(failure) + (failure.files ? s.conflictHints[action] : "") });
+    }
+    context.redraw();
+    return false;
+  }
+}
+
+/** 做一个按钮，点了就去做，做的时候不能再点。 */
+export const actButton = (job, context) => (action, label, className, body) => button(label, async ({ target }) => {
+  target.disabled = true;
+  await operate(job, context, action, body);
+  target.disabled = false;
+}, className);
+
+/** 换一个 AI 接着做。先选中别家的，多半是这一家的额度用完了。text 和 images 是用户在工作台里已经写了的。 */
+export function swapWorker(job, context, { text = "", images = [], done = () => {} } = {}) {
+  const providerOf = (id) => context.workers.find((one) => one.id === id)?.provider;
+  const other = context.workers.find(({ provider }) => provider !== providerOf(job.model));
+  const worker = workerPicker(context, other?.id);
+  const request = textInput(text, 10000, 4, s.againPlaceholder);
+  openForm(s.swapTitle, [
+    el("p", "muted", s.swapHint), ...worker.nodes, field(s.again, request), ...(images.length ? [el("p", "muted small", s.withPictures(images.length))] : []),
+  ], async () => {
+    await context.act(`jobs/${job.id}/continue`, { ...worker.value, text: request.value, images: images.map(base64Of) });
+    done();
+  }, s.go);
+}
+
+export const discardButton = (job, context) => button(s.discard, async () => {
+  if (await ask(s.discardConfirm, s.discard)) operate(job, context, "discard");
+}, "link delete");
+
+/** 用哪个型号、现在怎么样、用了多久。 */
+export function factsOf(job, context) {
+  const done = (job.status === "ready" || job.status === "applied") && job.spent !== null;
+  return [context.modelName(job.model), ...(job.turns.at(-1).wide ? [t.wide.title] : []), s.statuses[stateOf(job)], ...(done ? [s.spent(Math.floor(job.spent / 60_000))] : [])].join(" · ");
+}
+
+/** 停下来的原因。 */
+export const reasonOf = ({ error }) => (error ? errorText(new Error(error)) : s.stoppedByYou);
+
+export function markdown(text) {
+  const body = el("div", "body");
+  body.innerHTML = renderMarkdown(text);
+  return body;
+}
+
+/** 它问的问题下面，点一下就能回答的那几个。 */
+export const answerButtons = ({ asking: { options } }, act) => [
+  ...options.map((option) => act("continue", option, "", { text: option })),
+  act("continue", s.youDecide, "", { text: s.youDecideText }),
+];
+/** 它要先装依赖：点头，或者不装。 */
+export const installButtons = (act) => [
+  act("continue", s.installAndGo, "primary", { install: true }), act("continue", s.goWithout, "", { install: false }),
+];
+
+/** 打开项目现在的样子。没选文件夹、或者改的是渐识渐行自己时没有。 */
+export const openedButton = (context) => (context.data.opened ? [button(s.opened.look, () => { context.goToOpened(); openProject(context); }, "primary")] : []);
+
+/** 做的时候发现的问题，去讨论里处理。 */
+export const reportedBy = (job, context) => context.data.problems.filter((item) => item.job_id === job.id && item.status === "open").map(({ id, kind, title }) => {
+  const line = el("p", "reported");
+  line.append(el("span", "", `${t.crew.kinds[kind]}：${title}`), button(s.toProblem, () => context.goToProblem(id), "link"));
+  return line;
+});
 
 // ---------- 历史版本 ----------
 
@@ -140,182 +241,64 @@ function confirmBack(version, changes, context) {
   }, s.goBack);
 }
 
+/** 看个大概，做最要紧的决定。来回说、看成品、看改动，点标题进工作台。 */
 function card(job, context) {
   const node = el("article", `job is-${stateOf(job)}`);
   node.dataset.job = job.id;
+  const act = actButton(job, context);
+  const go = (label, more, className) => button(label, () => context.goToJob(job.id, more), className);
   const head = el("div", "job-head");
-  head.append(el("strong", "", job.title), el("span", "muted", `${context.modelName(job.model)} · ${s.statuses[stateOf(job)]}`));
+  head.append(go(job.title, {}, "job-title"), el("span", "muted", factsOf(job, context)));
   node.append(head);
-
-  const error = el("p", "error act-error", errors.get(job.id) ?? "");
-  const act = (action, label, className, body) => button(label, async (event) => {
-    const { target } = event;
-    target.disabled = true;
-    errors.delete(job.id);
-    error.textContent = "";
-    try {
-      await context.act(`jobs/${job.id}/${action}`, body);
-    } catch (failure) {
-      // 采用时撞车的，卡片会重画，里面写着是哪些文件、怎么办，不用再报一遍。
-      if (action === "apply" && failure.files) return;
-      // 后台的变化会让卡片重画，所以把报错也记下来，显示在现在的那张上。
-      errors.set(job.id, errorText(failure) + (failure.files ? s.conflictHints[action] : ""));
-      const shown = document.querySelector(`[data-job="${job.id}"] > .error.act-error`) ?? error;
-      shown.textContent = errors.get(job.id);
-    }
-    target.disabled = false;
-  }, className);
-  /** 写几句话给它。say 是插话，continue 是接着做。 */
-  const write = (action, title, label, { text = "", placeholder = s.againPlaceholder, hint, required = false } = {}) => {
-    const request = textInput(text, 10000, 5, placeholder);
-    request.required = required;
-    openForm(title, [field(label, request), ...(hint ? [el("p", "muted small", hint)] : [])], async () => {
-      await context.act(`jobs/${job.id}/${action}`, { text: request.value });
-      forget(job.id);
-    }, action === "say" ? s.saySend : s.go);
-  };
-  const openAgain = (title, text = "") => write("continue", title, s.again, { text });
-  const again = (label, title) => button(label, () => openAgain(title));
-  /** 没做成，换一个 AI 接着做。先选中别家的，多半是这一家的额度用完了。 */
-  const swap = () => {
-    const providerOf = (id) => context.workers.find((one) => one.id === id)?.provider;
-    const other = context.workers.find(({ provider }) => provider !== providerOf(job.model));
-    const worker = workerPicker(context, other?.id);
-    const request = textInput("", 10000, 4, s.againPlaceholder);
-    openForm(s.swapTitle, [el("p", "muted", s.swapHint), ...worker.nodes, field(s.again, request)], async () => {
-      await context.act(`jobs/${job.id}/continue`, { ...worker.value, text: request.value });
-      forget(job.id);
-    }, s.go);
-  };
   const row = el("div", "row job-actions");
+  const answers = (...buttons) => {
+    const line = el("div", "row answers");
+    line.append(...buttons, go(s.ownAnswer, { focus: true }));
+    return line;
+  };
 
   if (job.status === "running") {
-    forget(job.id); // 重新开始做了，之前看过的对比和报错都作废
     const steps = el("ul", "steps");
     steps.append(...stepRows(job));
     const { request } = job.turns.at(-1);
     if (job.turns.length > 1 && request) node.append(el("p", "muted said", s.youSaid(request)));
     node.append(steps);
-    row.append(
-      button(s.say, () => write("say", s.say, s.sayLabel, { placeholder: s.sayPlaceholder, hint: s.sayHint, required: true })), act("stop", t.stop),
-    );
+    row.append(go(s.say, { focus: true }), act("stop", t.stop));
   } else if (job.asking) {
-    const { text, note, options } = job.asking;
-    if (note) {
-      const body = el("div", "body");
-      body.innerHTML = renderMarkdown(note);
-      node.append(body);
-    }
-    node.append(el("p", "question", text));
-    const answers = el("div", "row answers");
-    answers.append(
-      ...options.map((option) => act("continue", option, "", { text: option })),
-      act("continue", s.youDecide, "", { text: s.youDecideText }),
-      button(s.ownAnswer, () => write("continue", text, s.ownAnswerLabel, { placeholder: s.ownAnswerPlaceholder, required: true })),
-    );
-    node.append(answers);
+    const { text, note } = job.asking;
+    node.append(...(note ? [markdown(note)] : []), el("p", "question", text), answers(...answerButtons(job, act)));
     row.append(button(t.crew.discuss, () => context.discuss(t.crew.discussText(text)), "link"));
+  } else if (isWanting(job)) {
+    node.append(...(job.wants ? [markdown(job.wants)] : []), el("p", "question", s.wants), ...(job.tryout ? installNotes(job.tryout) : []), answers(...installButtons(act)));
+  } else if (job.status === "stopped") {
+    node.append(el("p", "error", reasonOf(job)));
+    row.append(go(s.resume, { focus: true }), ...(job.error ? [button(s.swap, () => swapWorker(job, context))] : []));
   } else {
-    if (job.status === "stopped") node.append(el("p", "error", job.error ? errorText(new Error(job.error)) : s.stoppedByYou));
-    else {
-      const body = el("div", "body");
-      body.innerHTML = renderMarkdown(summaryOf(job));
-      node.append(body);
-    }
-    const tryout = renderTryout(job, context, { act, fix: (text) => openAgain(s.reviseTitle, text) });
+    node.append(markdown(summaryOf(job)));
     if (job.status === "ready") {
-      node.append(job.changes.length ? files(job, context) : el("p", "muted", s.noChanges), ...tryout.notes);
+      node.append(el("p", "muted", job.changes.length ? s.changed(job.changes.length) : s.noChanges));
       if (job.overlap.length) {
         node.append(el("p", "error", s.clash(job.overlap.join("、"))), el("p", "muted", s.clashHint));
         row.append(act("merge", s.merge, "primary"), act("apply", s.applyAgain));
       } else if (job.changes.length) row.append(act("apply", s.apply, "primary"));
-      row.append(...tryout.buttons, again(s.revise, s.reviseTitle), act("reveal", s.reveal));
-    } else if (job.status === "stopped") {
-      node.append(...tryout.notes);
-      row.append(again(s.resume, s.resumeTitle), ...(job.error ? [button(s.swap, swap)] : []), ...tryout.buttons);
+      if (job.tryout?.way) row.append(go(s.tryout.preview, { preview: true }));
+      row.append(go(s.revise, { focus: true }));
     } else {
       node.append(el("p", "muted", job.self ? s.appliedSelf : s.applied));
       if (job.overlap.length) node.append(el("p", "muted", s.merged(job.overlap.join("、"))));
-      row.append(act("undo", s.undo), act("dismiss", s.dismiss));
+      row.append(...openedButton(context), act("undo", s.undo), act("dismiss", s.dismiss));
     }
   }
-  if (job.status === "ready" || job.status === "stopped") {
-    row.append(button(s.discard, async () => {
-      if (!await ask(s.discardConfirm, s.discard)) return;
-      try {
-        await context.act(`jobs/${job.id}/discard`);
-        forget(job.id);
-      } catch (failure) {
-        error.textContent = errorText(failure);
-      }
-    }, "link delete"));
-  }
-  for (const { id, kind, title } of context.data.problems.filter((item) => item.job_id === job.id && item.status === "open")) {
-    const line = el("p", "reported");
-    line.append(el("span", "", `${t.crew.kinds[kind]}：${title}`), button(s.toProblem, () => context.goToProblem(id), "link"));
-    node.append(line);
-  }
-  node.append(error, row);
+  if (job.status === "ready" || job.status === "stopped") row.append(discardButton(job, context));
+  node.append(...reportedBy(job, context), el("p", "error", errorOf(job)), row);
   return node;
 }
 
 /** 最近一次的总结。最近是在处理撞车的话，连同之前那次一起给，不然看不到这件事本身做了什么。 */
 function summaryOf({ turns }) {
   const start = turns.findLastIndex(({ summary, merge }) => summary && !merge);
-  return turns.slice(Math.max(start, 0)).map(({ summary, merge }) => (summary && merge ? `**${s.mergedTitle}** ${summary}` : summary))
-    .filter(Boolean).join("\n\n");
+  return turns.slice(Math.max(start, 0)).map(summaryText).filter(Boolean).join("\n\n");
 }
 
-function forget(jobId) {
-  errors.delete(jobId);
-  for (const store of [diffs, openFiles]) {
-    for (const key of [...store.keys()]) if (key.startsWith(jobId)) store.delete(key);
-  }
-}
-
-function files(job, context) {
-  const box = el("div", "files");
-  box.append(el("p", "muted", s.files(job.changes.length)));
-  for (const { path, kind } of job.changes) {
-    const key = `${job.id}/${job.turns.length}/${path}`;
-    const node = el("details");
-    const summary = el("summary");
-    summary.append(el("span", "text", path), el("span", `muted is-${kind}`, s.kinds[kind]));
-    const content = el("div");
-    node.append(summary, content);
-    const load = async () => {
-      if (!diffs.has(key)) {
-        content.textContent = s.loading;
-        try {
-          diffs.set(key, (await context.act(`jobs/${job.id}/diff`, { path })).diff);
-        } catch (error) {
-          content.textContent = errorText(error);
-          return;
-        }
-      }
-      content.replaceChildren(diffView(diffs.get(key)));
-    };
-    node.open = openFiles.has(key);
-    if (node.open) load();
-    node.addEventListener("toggle", () => {
-      if (node.open === openFiles.has(key)) return;
-      if (!node.open) return void openFiles.delete(key);
-      openFiles.add(key);
-      load();
-    });
-    box.append(node);
-  }
-  return box;
-}
-
-function diffView(diff) {
-  if (!diff) return el("p", "muted", s.noPreview);
-  const view = el("pre", "diff");
-  // 从第一行开始的，前面没有省略内容，不用标出来。
-  const lines = diff.replace(/^@@ -[01](,\d+)? .*\n/, "").replace(/\n$/, "").split("\n");
-  view.append(...lines.map((line) => {
-    const kind = { "+": "plus", "-": "minus", "@": "place" }[line[0]] ?? "";
-    return el("span", kind, kind === "place" ? "⋯" : line);
-  }));
-  return view;
-}
+/** 一次的总结。是在处理撞车的，开头写明。 */
+export const summaryText = ({ summary, merge }) => (summary && merge ? `**${s.mergedTitle}** ${summary}` : summary);

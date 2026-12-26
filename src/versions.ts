@@ -10,7 +10,8 @@ import { type Change, fileAt, git, projectFiles, replace } from "./workspace.ts"
 /** 空项目的编号，git 里是固定的。 */
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-const dirOf = (folder: string) => join(projectsDir, createHash("sha256").update(folder).digest("hex").slice(0, 16));
+/** 渐识渐行为这个项目存东西的地方：历史版本，和打开项目时用的那一份（见 opened.ts）。 */
+export const dirOf = (folder: string) => join(projectsDir, createHash("sha256").update(folder).digest("hex").slice(0, 16));
 
 const queues = new Map<string, Promise<unknown>>();
 
@@ -161,12 +162,13 @@ export const restore = ({ folder, tree, created_at }: Version) =>
     }
   });
 
-/** 没有头脑风暴再用这个文件夹时，删掉它的概况和全部版本。用户的项目不受影响。 */
-export function forgetProject(folder: string): void {
+/** 没有头脑风暴再用这个文件夹时，删掉它的概况和全部版本。用户的项目不受影响。closing 是要先等它停下来的。 */
+export function forgetProject(folder: string, closing: Promise<void>): void {
   forgetFolder(folder);
   inTurn(folder, async () => {
     if (folderInUse(folder)) return; // 排队期间，又有一场头脑风暴选了它
     forgetFolder(folder); // 删的时候可能正好有一件在采用，又存了版本
+    await closing;
     await rm(dirOf(folder), { recursive: true, force: true });
   }).catch(console.error);
 }

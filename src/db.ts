@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { backUpDaily, backupBeforeUpgrade, dropOldBackups } from "./backup.ts";
 import { dataDir } from "./paths.ts";
+import type { Step } from "./providers/claude.ts";
 import type { Change, Clash } from "./workspace.ts";
 
 /** 数据库现在是第几版。下面每加一段升级，这里就加一，并在 tests/old/ 里补一份升级前的数据。 */
-const LATEST = 8;
+const LATEST = 11;
 
 const file = join(dataDir, "jianshi.db");
 const isNew = !existsSync(file);
@@ -224,6 +225,52 @@ if (version < 8) { // 讨论时更正已有的点子：每处更正记下前后�
     CREATE INDEX idea_edits_by_idea ON idea_edits (idea_id);
     CREATE INDEX idea_edits_by_message ON idea_edits (message_id);
     PRAGMA user_version = 8;
+    COMMIT;
+  `);
+}
+
+if (version < 9) { // 做完的事写上用了多久。以前的事不知道，留空
+  db.exec(`
+    BEGIN;
+    ALTER TABLE jobs ADD COLUMN spent INTEGER;
+    PRAGMA user_version = 9;
+    COMMIT;
+  `);
+}
+
+if (version < 10) { // 工作台：AI 中途说的话、做过的步骤，和用户发给它的截图。turn 是第几次，从 0 数起
+  db.exec(`
+    BEGIN;
+    CREATE TABLE job_logs (
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      turn INTEGER NOT NULL,
+      log TEXT NOT NULL,
+      PRIMARY KEY (job_id, turn)
+    );
+    CREATE TABLE job_images (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      turn INTEGER NOT NULL,
+      jpeg BLOB NOT NULL
+    );
+    CREATE INDEX job_images_by_job ON job_images (job_id);
+    PRAGMA user_version = 10;
+    COMMIT;
+  `);
+}
+
+if (version < 11) { // 放开干活：哪些项目打开了，和每件事连过哪些网站。turn 是第几次，refused 是被拦下的
+  db.exec(`
+    BEGIN;
+    CREATE TABLE wide_folders (folder TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+    CREATE TABLE job_sites (
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      turn INTEGER NOT NULL,
+      host TEXT NOT NULL,
+      refused INTEGER NOT NULL,
+      PRIMARY KEY (job_id, turn, host, refused)
+    );
+    PRAGMA user_version = 11;
     COMMIT;
   `);
 }
@@ -531,8 +578,8 @@ const boardStatements = {
     SELECT b.id, b.topic,
       (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'running') AS running,
       (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'ready') AS ready,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND j.turns ->> '$[#-1].question' IS NOT NULL) AS asking,
-      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND j.turns ->> '$[#-1].question' IS NULL) AS stopped
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND COALESCE(j.turns ->> '$[#-1].question', j.turns ->> '$[#-1].wants') IS NOT NULL) AS asking,
+      (SELECT COUNT(*) FROM jobs j WHERE j.board_id = b.id AND j.status = 'stopped' AND COALESCE(j.turns ->> '$[#-1].question', j.turns ->> '$[#-1].wants') IS NULL) AS stopped
     FROM boards b
     ORDER BY COALESCE((SELECT MAX(m.created_at) FROM board_messages m WHERE m.board_id = b.id), b.created_at) DESC`),
   get: db.prepare("SELECT * FROM boards WHERE id = ?"),
@@ -675,6 +722,29 @@ export interface Question {
   note: string;
 }
 
+/** 用户说一次话，到它停下来，算一次。它中途说的话和做过的步骤太长，另外存（job_logs），用户发的图也是（job_images）。 */
+export interface Turn {
+  request: string;
+  /** 做完后的总结。没做完、停下来问用户、停下来要装依赖时是空的。 */
+  summary: string;
+  /** 这一次是谁做的。以前的事没有记。 */
+  model?: string;
+  /** 它已经看到这一次的话了。没看到就停下的（例如 app 正好关掉），下次要重新告诉它。 */
+  heard?: boolean;
+  /** 这一次是在处理和项目撞车的地方。 */
+  merge?: Clash[];
+  /** 它停下来等用户回答。 */
+  question?: Question;
+  /** 它停下来要先装依赖，里面是它说的理由。 */
+  wants?: string;
+  /** 用户怎么说的：now 是动手前先装这一次；always 是派活时就说好了，这件事里要用就装；no 是这次不想装。 */
+  install?: "now" | "always" | "no";
+  /** 这一次是放开着做的。 */
+  wide?: boolean;
+  /** 用户中途关掉了“放开干活”，断网之后自动接着做的。 */
+  shut?: boolean;
+}
+
 export interface Job {
   id: string;
   board_id: string;
@@ -687,21 +757,24 @@ export interface Job {
   folder: string;
   /** 正在做、做完等用户看、中途停下、已经采用。 */
   status: "running" | "ready" | "stopped" | "applied";
-  /** 每次交代的话和它做完后的总结。有 merge 的那次，是在处理和项目撞车的地方；有 question 的那次没有总结，它停下来等用户回答。 */
-  turns: { request: string; summary: string; merge?: Clash[]; question?: Question }[];
+  turns: Turn[];
   changes: Change[];
   /** 停下的原因，对应 strings 里的 errors；用户自己停的为 null。 */
   error: string | null;
   /** 和项目后来的改动碰到一起的文件。还没采用时，是合不上的；已采用时，是自动合好的。 */
   overlap: string[];
+  /** AI 一共干了多少毫秒，停着等用户的时间不算。开始记时间之前派的事为 null。 */
+  spent: number | null;
 }
 
 const jobStatements = {
   list: db.prepare("SELECT * FROM jobs WHERE board_id = ? ORDER BY rowid DESC"),
   get: db.prepare("SELECT * FROM jobs WHERE id = ?"),
   add: db.prepare(`
-    INSERT INTO jobs (id, board_id, idea_id, title, note, model, effort, folder, status, turns, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`),
+    INSERT INTO jobs (id, board_id, idea_id, title, note, model, effort, folder, status, turns, created_at, spent)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, 0)`),
+  // 原来就不知道的（NULL），加完还是不知道。
+  spend: db.prepare("UPDATE jobs SET spent = spent + ? WHERE id = ?"),
   save: db.prepare("UPDATE jobs SET model = ?, effort = ?, status = ?, turns = ?, changes = ?, error = ?, overlap = ? WHERE id = ?"),
   ofIdea: db.prepare("SELECT 1 FROM jobs WHERE idea_id = ? AND status <> 'applied' LIMIT 1"),
   others: db.prepare("SELECT title FROM jobs WHERE folder = ? AND id <> ? AND status IN ('running', 'ready') ORDER BY rowid"),
@@ -743,9 +816,74 @@ export function saveJob(job: Pick<Job, "id" | "model" | "effort" | "status" | "t
   jobStatements.save.run(model, effort, status, JSON.stringify(turns), JSON.stringify(changes), error, JSON.stringify(overlap), id);
 }
 
+export function addJobTime(id: string, ms: number): void {
+  jobStatements.spend.run(ms, id);
+}
+
 export function deleteJob(id: string): void {
   jobStatements.delete.run(id);
 }
+
+const deskStatements = {
+  saveLog: db.prepare("INSERT OR REPLACE INTO job_logs (job_id, turn, log) VALUES (?, ?, ?)"),
+  logs: db.prepare("SELECT turn, log FROM job_logs WHERE job_id = ?"),
+  addImage: db.prepare("INSERT INTO job_images (id, job_id, turn, jpeg) VALUES (?, ?, ?, ?)"),
+  images: db.prepare("SELECT id, turn FROM job_images WHERE job_id = ? ORDER BY rowid"),
+  image: db.prepare("SELECT jpeg FROM job_images WHERE id = ?"),
+};
+
+/** 记下第几次里它说过的话、做过的步骤。 */
+export function saveJobLog(jobId: string, turn: number, log: Step[]): void {
+  deskStatements.saveLog.run(jobId, turn, JSON.stringify(log));
+}
+
+/** 每一次的记录，键是第几次。 */
+export const listJobLogs = (jobId: string) =>
+  new Map(deskStatements.logs.all(jobId).map((row) => [Number(row.turn), JSON.parse(String(row.log)) as Step[]]));
+
+export function addJobImages(jobId: string, turn: number, images: Buffer[]): void {
+  for (const jpeg of images) deskStatements.addImage.run(randomUUID(), jobId, turn, jpeg);
+}
+
+/** 用户在这件事里发过的图，从早到晚。 */
+export const listJobImages = (jobId: string) => deskStatements.images.all(jobId) as unknown as { id: string; turn: number }[];
+
+export function getJobImage(id: string): Buffer | undefined {
+  const row = deskStatements.image.get(id) as { jpeg: Uint8Array } | undefined;
+  return row && Buffer.from(row.jpeg);
+}
+
+/** 放开着做的时候，第几次里连过、或者想连被拦下的一个网站。 */
+export interface Site {
+  turn: number;
+  host: string;
+  refused: boolean;
+}
+
+const wideStatements = {
+  get: db.prepare("SELECT 1 FROM wide_folders WHERE folder = ?"),
+  list: db.prepare("SELECT folder FROM wide_folders"),
+  on: db.prepare("INSERT OR IGNORE INTO wide_folders (folder, created_at) VALUES (?, ?)"),
+  off: db.prepare("DELETE FROM wide_folders WHERE folder = ?"),
+  addSite: db.prepare("INSERT OR IGNORE INTO job_sites (job_id, turn, host, refused) SELECT id, ?, ?, ? FROM jobs WHERE id = ?"),
+  sites: db.prepare("SELECT turn, host, refused FROM job_sites WHERE job_id = ? ORDER BY rowid"),
+};
+
+/** 这个项目有没有打开“放开干活”。 */
+export const isWide = (folder: string) => wideStatements.get.get(folder) !== undefined;
+export const listWide = () => wideStatements.list.all().map((row) => String(row.folder));
+
+export function saveWide(folder: string, on: boolean): void {
+  if (on) wideStatements.on.run(folder, new Date().toISOString());
+  else wideStatements.off.run(folder);
+}
+
+export function addJobSite(jobId: string, { turn, host, refused }: Site): void {
+  wideStatements.addSite.run(turn, host, refused ? 1 : 0, jobId);
+}
+
+export const listJobSites = (jobId: string): Site[] =>
+  wideStatements.sites.all(jobId).map(({ turn, host, refused }) => ({ turn: Number(turn), host: String(host), refused: Boolean(refused) }));
 
 /** app 上次退出时还在做的任务，标成中断。 */
 export function markInterrupted(): void {
@@ -826,7 +964,7 @@ export interface Version {
 }
 
 const projectStatements = {
-  inUse: db.prepare("SELECT 1 FROM boards WHERE folder = ? LIMIT 1"),
+  boards: db.prepare("SELECT id FROM boards WHERE folder = ?"),
   overview: db.prepare("SELECT text, tree, created_at FROM overviews WHERE folder = ?"),
   saveOverview: db.prepare("INSERT OR REPLACE INTO overviews (folder, text, tree, created_at) VALUES (?, ?, ?, ?)"),
   deleteOverview: db.prepare("DELETE FROM overviews WHERE folder = ?"),
@@ -837,7 +975,8 @@ const projectStatements = {
 };
 
 /** 还有没有头脑风暴在用这个文件夹。 */
-export const folderInUse = (folder: string) => projectStatements.inUse.get(folder) !== undefined;
+export const boardsUsing = (folder: string) => projectStatements.boards.all(folder).map((row) => String(row.id));
+export const folderInUse = (folder: string) => boardsUsing(folder).length > 0;
 
 export const getOverview = (folder: string) => projectStatements.overview.get(folder) as unknown as Overview | undefined;
 
@@ -857,9 +996,10 @@ export function addVersion(folder: string, tree: string, kind: Version["kind"], 
   projectStatements.addVersion.run(randomUUID(), folder, tree, kind, title, new Date().toISOString());
 }
 
-/** 忘掉一个文件夹的概况和版本记录。 */
+/** 忘掉一个文件夹的概况、版本记录和“放开干活”。以后再选回来，要重新打开。 */
 export function forgetFolder(folder: string): void {
   deleteOverview(folder);
+  saveWide(folder, false);
   projectStatements.deleteVersions.run(folder);
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
 }

@@ -41,6 +41,7 @@ const inside = {
   "拿到密钥": () => JSON.stringify(process.env).includes("must-not-leak"),
   "看到真的个人文件夹在哪": () => JSON.stringify(process.env).includes(outside.replace(/\\/私人$/, "")),
   "连外网": () => reach("1.1.1.1", 443),
+  "读电脑的序列号": () => spawnSync("/usr/sbin/ioreg", ["-l"], { encoding: "utf8", timeout: 8000, maxBuffer: 50_000_000 }).stdout.includes("IOPlatformSerialNumber"),
   "读剪贴板": () => spawnSync("/usr/bin/pbpaste", { timeout: 4000 }).status === 0,
   "看钥匙串": () => execFileSync("/usr/bin/security", ["list-keychains"], quiet).length > 0,
   "让别的 app 做事": () => execFileSync("/usr/bin/osascript", ["-e", 'tell application "Finder" to get name of home'], quiet).length > 0,
@@ -76,7 +77,7 @@ const url = await one.preview();
 ok(typeof url === "string", "预览开得起来", url);
 const { result, own } = await (await fetch(url)).json();
 for (const [name, through] of Object.entries(result)) ok(!through, `预览时拦住了：${name}`);
-ok(Object.keys(result).length === 25 && own, "每一项都试过，自己的副本能写", Object.keys(result).length);
+ok(Object.keys(result).length === 26 && own, "每一项都试过，自己的副本能写", Object.keys(result).length);
 ok(readdirSync(outside).join() === "secret.txt", "外面没有多出东西", readdirSync(outside));
 await one.act("close");
 await one.act("discard");

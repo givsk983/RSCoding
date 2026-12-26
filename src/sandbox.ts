@@ -1,13 +1,14 @@
-// 在隔离里运行别人写的、AI 写的程序（装依赖、开预览、让 GPT 和 Gemini 动手），用 macOS 自带的 sandbox-exec。
+// 在隔离里运行别人写的、AI 写的程序（装依赖、开预览、让三家 AI 动手），用 macOS 自带的 sandbox-exec。
 // 规则是“默认什么都不许”，只放开下面列出来的。隔离开不起来就不运行。
-// 改动这里之后要跑 node tests/run.mjs isolation codex-limits gemini-limits：它们会真的从里面往外闯，逐项看拦不拦得住。
+// 改动这里之后要跑 node tests/run.mjs isolation codex-limits gemini-limits claude-limits：它们会真的从里面往外闯，逐项看拦不拦得住。
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { delimiter, dirname, join, sep } from "node:path";
+import { basename, delimiter, dirname, join, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { dataDir, jobsDir } from "./paths.ts";
+import { findKit } from "./kit.ts";
+import { dataDir, jobsDir, projectsDir } from "./paths.ts";
 import { ProviderError } from "./providers/types.ts";
 
 const SANDBOX = "/usr/bin/sandbox-exec";
@@ -17,6 +18,7 @@ const MAX_LOG = 20_000;
  * 只有这些能碰：系统自带的程序、node 和 npm、这份副本（COPY）、这一次专用的临时文件夹（TEMP）。
  * 几个容易想漏的地方，都实际试过：
  * - process-info 不单独禁掉的话，能读到别的程序的环境变量，里面可能有密钥。
+ * - iokit-get-properties 也要单独禁掉，“默认不许”管不到它：能读到电脑的序列号、插着什么设备。
  * - /System/Volumes/Data 是整块硬盘的另一个入口，能绕到个人文件夹。
  * - 不放开任何系统服务（mach-lookup），所以剪贴板、钥匙串、打开别的 app、看别处的文件变化都不行。
  * - 不放开网络。沙盒分不清“只在本机监听”和“局域网也能连”，所以预览只能用 TEMP 里的管道，
@@ -25,6 +27,7 @@ const MAX_LOG = 20_000;
 const RULES = `(version 1)
 (deny default)
 (deny process-info*)
+(deny iokit-get-properties)
 (allow process-exec process-fork)
 (allow signal process-info* (target same-sandbox))
 (allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "machdep.cpu.") (sysctl-name-prefix "kern.os")
@@ -72,6 +75,7 @@ const PREVIEW_RULES = `
 /**
  * 动手：副本里除了最外层的 .git 都能写，没有网络。
  * 不许写 .git，是因为用户在“终端”里打开副本时，git 会照里面的设置去运行程序。
+ * PORTS 是放管道的地方，让里面的 Node 程序能开后台、跑检查（见 openPorts）。那里只有它们自己的管道，连不到别处。
  * /dev/fd 那几条是程序自己手里已经打开的东西，写命令时常用，不通到别处。
  */
 const WORK_RULES = `
@@ -80,6 +84,10 @@ const WORK_RULES = `
 (allow file-read* (subpath (param "BIN")) (subpath "/Library/Developer/CommandLineTools"))
 (allow file-read-metadata (path-ancestors "/Library/Developer/CommandLineTools"))
 (allow file-read* file-write* (subpath "/dev/fd") (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr"))
+(allow file-read* file-write* (subpath (param "PORTS")))
+(allow file-read-metadata (path-ancestors (param "PORTS")))
+(allow network* (subpath (param "PORTS")))
+(deny file-write-unlink file-write-create (literal (param "PORTS")))
 `;
 
 /**
@@ -98,6 +106,31 @@ const CODEX_RULES = `
 (allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
 (allow user-preference-read (preference-domain "com.openai.codex"))
 `;
+
+/**
+ * “放开干活”时，在动手的规则上多加这些（见 gate.ts 和 kit.ts）：
+ * - 连得上渐识渐行的转接，只有那一个端口。不放开解析域名，由转接去解析，这样也不能借着查域名把话带出去。
+ * - KEEP 是渐识渐行为这个项目准备的文件夹，当作个人文件夹（HOME）用，下载的缓存都在里面。
+ * - 电脑上的工具，只许看。
+ * 系统服务（mach-lookup）一个都没有加。
+ */
+function wideRules(port: number, read: string[]): string {
+  const text = JSON.stringify; // 位置里的引号和反斜杠，写法和 JSON 一样
+  return `
+(allow network-outbound (remote tcp "localhost:${port}"))
+(allow file-read* file-write* (subpath (param "KEEP")))
+(allow file-read-metadata (path-ancestors (param "KEEP")))
+(deny file-write-unlink file-write-create (literal (param "KEEP")))
+(allow file-read* (subpath "/private/etc/ssl"))
+${read.map((path) => `(allow file-read* (subpath ${text(path)}))\n(allow file-read-metadata (path-ancestors ${text(path)}))`).join("\n")}
+`;
+}
+
+/** 放开干活时才有的：转接的端口，和这个项目专用的文件夹。 */
+export interface Wide {
+  port: number;
+  keep: string;
+}
 
 interface Tools {
   node: string;
@@ -129,11 +162,34 @@ const output = (file: string, args: string[]) => {
 };
 
 /**
+ * 第三种办法，“放开干活”时才用：故意抹掉记号、又换到别的文件夹的，看它身上的隔离。隔离脱不掉，
+ * 能看这份副本、却不能看副本外面一层和渐识渐行的数据的，只会是关在这份副本里的程序。
+ * 这样问系统要用 C 写的程序，这里借 Apple 命令行工具里的 python3。没装的话就只有前两种办法。
+ */
+const PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3";
+const WHO = `
+import ctypes, sys
+check = ctypes.CDLL(None).sandbox_check
+check.restype = ctypes.c_int
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+can = lambda pid, path: check(pid, b"file-read-data", 0x40000001, ctypes.c_char_p(path.encode())) == 0
+copy, *others = sys.argv[1:]
+print(*[pid for pid in map(int, sys.stdin.read().split()) if can(pid, copy) and not any(can(pid, one) for one in others)])
+`;
+function boxedIn(copy: string): number[] {
+  if (!existsSync(PYTHON)) return [];
+  const { stdout } = spawnSync(PYTHON, ["-I", "-c", WHO, copy, dirname(copy), realpathSync(dataDir), "/private/etc/passwd"], {
+    input: output("/bin/ps", ["-U", String(process.getuid!()), "-o", "pid="]), encoding: "utf8", timeout: 5000, env: { PATH: "/usr/bin:/bin" },
+  });
+  return (stdout ?? "").split(/\s+/).filter(Boolean).map(Number);
+}
+
+/**
  * 停掉留在后台的程序，包括故意脱离出去的。用两种办法找：带着记号的，和正待在 inside 说的文件夹里的。
  * 两种都要：有的程序会改自己的名字，把记号盖掉，系统自带的程序也不让看记号；有的会换个文件夹。
  * inside 的 stray 是说它没有上级、也不在“终端”里，用户自己在“终端”里开的不会是这样。
  */
-function sweep(tag: string, inside: (folder: string, stray: boolean) => boolean): void {
+function sweep(tag: string, inside: (folder: string, stray: boolean) => boolean, copy = ""): void {
   for (let i = 0; i < 5; i++) {
     const all = output("/bin/ps", ["-Aww", "-E", "-o", "pid=,ppid=,tty=,command="]).split("\n");
     const pids = all.filter((line) => line.includes(`JIANSHI_RUN=${tag}`)).map((line) => Number.parseInt(line, 10));
@@ -144,6 +200,7 @@ function sweep(tag: string, inside: (folder: string, stray: boolean) => boolean)
       const pid = Number.parseInt(part, 10);
       if (folder && inside(folder, strays.has(pid))) pids.push(pid);
     }
+    if (copy) pids.push(...boxedIn(copy));
     if (!pids.length) return;
     for (const pid of pids) kill(pid);
   }
@@ -170,9 +227,45 @@ export interface Run {
 }
 
 /** 专用的临时文件夹。放在 /tmp 里是因为管道的路径不能超过 104 个字；名字里带记号，下次启动时才认得出是自己留下的。 */
-const TEMP_ROOT = "/private/tmp";
+const TEMP_ROOT = process.env.JIANSHI_PORTS ? dirname(process.env.JIANSHI_PORTS) : "/private/tmp"; // 渐识渐行自己也在副本里跑时（AI 改完它，跑它的检查），只有那里能写
 const TEMP_NAME = `jianshi-${TAG}-`;
 export const makeTemp = () => mkdtemp(join(TEMP_ROOT, TEMP_NAME));
+
+const guard = join(import.meta.dirname, "preview-guard.cjs");
+
+/**
+ * 隔离里没有网络。在 dir 里放好 preview-guard.cjs，里面的 Node 程序照这几个环境变量启动，
+ * “监听 3000 端口”就换成 dir/ports 里一条叫 3000 的管道，互相也连得上。返回这几个环境变量。
+ */
+export function layGuard(dir: string) {
+  const ports = join(dir, "ports");
+  mkdirSync(ports);
+  // 装成 app 后，源代码打包在一个文件里，别的程序读不到，所以另外放一份。
+  const file = join(dir, "guard.cjs");
+  writeFileSync(file, readFileSync(guard));
+  return { JIANSHI_PORTS: ports, NODE_OPTIONS: `--require=${file}` };
+}
+
+/** 正在用的，退出时一起收拾。 */
+const inUse = new Set<() => void>();
+
+/** 动手时放管道的文件夹。clean 停掉留在后台的程序，全部做完后调用 close，连文件夹一起收拾。copy 是副本，temp 是另外的临时文件夹。 */
+export function openPorts(copy: string, temp?: string, wide = false) {
+  const dir = mkdtempSync(join(TEMP_ROOT, TEMP_NAME));
+  const id = `${TAG}-${randomUUID()}`;
+  const real = realpathSync(copy);
+  const clean = () => sweep(id, (folder, stray) => Boolean(temp && folder.startsWith(temp)) || (stray && folder.startsWith(real)), wide ? real : "");
+  const close = () => {
+    inUse.delete(close);
+    clean();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  };
+  inUse.add(close);
+  return { dir, env: { ...layGuard(dir), JIANSHI_RUN: id }, clean, close };
+}
+
+/** 退出 app 时，停掉动手的 AI 之后调用：等不到它们自己收拾了。 */
+export const closePorts = () => { for (const close of [...inUse]) close(); };
 
 /**
  * 预览里的 node：去掉“看着文件变化就重开”这几个参数，其余照旧。
@@ -306,6 +399,24 @@ interface Desk {
   /** 临时文件夹，和放 node、npm 的文件夹。 */
   temp: string;
   bin: string;
+  /** 放开着干活；不给就是平时的样子。 */
+  wide?: Wide;
+}
+
+/** 放开时另外要的环境变量：上网都走转接，缓存都放进 keep。 */
+function wideEnv({ port, keep }: Wide, env: Record<string, string>): Record<string, string> {
+  const [host, url, own] = ["127.0.0.1", `http://127.0.0.1:${port}`, "localhost,127.0.0.1,::1"];
+  return {
+    ...env, HOME: keep,
+    HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NO_PROXY: own, no_proxy: own,
+    NODE_USE_ENV_PROXY: "1", // Node 自己的 fetch 默认不看上面这几个
+    JIANSHI_GATE: String(port), // 告诉 preview-guard.cjs，连这个端口不用换成管道
+    npm_config_min_release_age: "7", // 新选版本时，只挑发布满 7 天的，和渐识渐行自己装依赖时一样（见 deps.ts）
+    // Java 也不看上面那几个，也不认 HOME。
+    JAVA_TOOL_OPTIONS: [
+      `"-Duser.home=${keep}"`, ...["http", "https"].flatMap((name) => [`-D${name}.proxyHost=${host}`, `-D${name}.proxyPort=${port}`]), "-Dhttp.nonProxyHosts=localhost|127.*|[::1]",
+    ].join(" "),
+  };
 }
 
 function linkNpm(tools: Tools, bin: string): void {
@@ -313,29 +424,34 @@ function linkNpm(tools: Tools, bin: string): void {
 }
 
 /** 动手时都一样的规则和环境变量。 */
-function prepareDesk({ copy, temp, bin }: Desk) {
+function prepareDesk({ copy, temp, bin, wide }: Desk) {
   checkSandbox();
+  const kit = wide && findKit(wide.keep);
+  for (const file of kit?.links ?? []) symlinkSync(realpathSync(file), join(bin, basename(file)));
   const tools = findTools();
   if (tools) {
     symlinkSync(tools.node, join(bin, "node"));
     linkNpm(tools, bin);
   }
-  const id = `${TAG}-${randomUUID()}`;
+  const ports = openPorts(copy, temp, Boolean(wide));
   return {
     params: {
       COPY: copy, TEMP: temp, NODE: tools?.node ?? "/usr/bin/true", NPM: tools?.npm ?? "/usr/bin/true", STOP: join(dirname(copy), "package.json"),
-      BIN: bin, GIT: join(copy, ".git"),
+      BIN: bin, GIT: join(copy, ".git"), PORTS: ports.dir, ...(wide && { KEEP: wide.keep }),
     },
+    rules: WORK_RULES + (wide ? wideRules(wide.port, kit!.read) : ""),
+    ports,
+    /** 只给它运行的命令用的环境变量。 */
+    commandEnv: { ...ports.env, ...(wide && wideEnv(wide, kit!.env)) } as Record<string, string>,
     // 从零写起，不带上用户的环境变量，里面可能有密钥。
     env: (extra: string[] = []): NodeJS.ProcessEnv => ({
-      PATH: [bin, ...extra, "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
-      HOME: temp, TMPDIR: temp, LANG: "zh_CN.UTF-8", JIANSHI_RUN: id,
+      PATH: [bin, ...extra, ...(kit?.bins ?? []), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+      HOME: temp, TMPDIR: temp, LANG: "zh_CN.UTF-8", JIANSHI_RUN: ports.env.JIANSHI_RUN,
       // zsh 遇到 <<EOF 这种写法要建临时文件，它不看 TMPDIR，默认放 /tmp。真的 GPT 常这么写。
       TMPPREFIX: join(temp, "zsh"),
       GIT_CEILING_DIRECTORIES: dirname(copy), // 只在副本里找 git 仓库，再往上不许读，会报错
-      npm_config_offline: "true", npm_config_update_notifier: "false", // 没有网络，不用等它一次次重连
+      npm_config_update_notifier: "false", ...(!wide && { npm_config_offline: "true" }), // 没有网络，不用等它一次次重连
     }),
-    clean: () => sweep(id, (folder, stray) => folder.startsWith(temp) || (stray && folder.startsWith(copy))),
   };
 }
 
@@ -349,18 +465,19 @@ interface Boxed extends Desk {
   port: number;
 }
 
-/** 把 Codex 关在隔离里要用的命令和环境变量。用完调用 clean，停掉它留在后台的程序。 */
+/** 把 Codex 关在隔离里要用的命令和环境变量。commandEnv 只给它运行的命令。用完调用 close，停掉它留在后台的程序。 */
 export function boxCodex({ file, args, home, port, ...desk }: Boxed) {
-  const { params, env, clean } = prepareDesk(desk);
+  const { params, rules, env, ports, commandEnv } = prepareDesk(desk);
   const cli = dirname(dirname(realpathSync(file)));
   return {
     file: SANDBOX,
     args: boxArgs(
       { ...params, CLI: cli, HOME: home, CONFIG: join(home, "config.toml") },
-      `${RULES}${WORK_RULES}${CODEX_RULES}(allow network-outbound (remote ip "localhost:${port}"))${FIXED}`, [file, ...args],
+      `${RULES}${rules}${CODEX_RULES}(allow network-outbound (remote ip "localhost:${port}"))${FIXED}`, [file, ...args],
     ),
     env: { ...env([join(cli, "codex-path")]), HOME: home, CODEX_HOME: home },
-    clean,
+    commandEnv,
+    close: ports.close,
   };
 }
 
@@ -376,16 +493,16 @@ const MAX_OUTPUT = 5_000_000;
 /** 命令结束了，脱离出去的程序还占着输出不放时，等这么久就去把它们找出来停掉。 */
 const LINGER_MS = 300;
 
-/** 在副本里一条一条地跑命令，每条都单独关着。全部做完后调用 clean，停掉留在后台的程序。 */
+/** 在副本里一条一条地跑命令，每条都单独关着。全部做完后调用 close，停掉留在后台的程序。 */
 export function openShell(desk: Desk) {
-  const { params, env, clean } = prepareDesk(desk);
+  const { params, rules, env, ports, commandEnv } = prepareDesk(desk);
   const run = async (command: string[], signal: AbortSignal): Promise<Done> => {
     const chunks: Buffer[] = [];
     let size = 0;
     let cut = false;
     let linger: NodeJS.Timeout | undefined;
     const code = await launch({
-      rules: RULES + WORK_RULES + FIXED, params, command, cwd: desk.copy, env: { ...env(), NO_COLOR: "1" }, signal,
+      rules: RULES + rules + FIXED, params, command, cwd: desk.copy, env: { ...env(), ...commandEnv, NO_COLOR: "1" }, signal,
       onData: (chunk) => {
         chunks.push(chunk);
         size += chunk.length;
@@ -394,12 +511,28 @@ export function openShell(desk: Desk) {
           cut = true;
         }
       },
-      sweepRest: () => { linger = setTimeout(clean, LINGER_MS); },
+      sweepRest: () => { linger = setTimeout(ports.clean, LINGER_MS); },
     });
     clearTimeout(linger);
     return { code, output: Buffer.concat(chunks), cut };
   };
-  return { run, clean };
+  return { run, close: ports.close };
+}
+
+/**
+ * 抄一份副本现在的样子，放进 to（要先建好）。AI 可能还留着程序在后台改它，抄到一半把文件夹换成指向别处的链接，
+ * 在外面抄就会顺着读到副本外面去，所以抄的时候也关着。链接照原样抄，不跟着走。
+ */
+export async function copyOut(copy: string, to: string, signal: AbortSignal): Promise<void> {
+  checkSandbox();
+  const nothing = "/usr/bin/true";
+  const code = await launch({
+    rules: RULES + FIXED, params: { COPY: copy, TEMP: to, NODE: nothing, NPM: nothing, STOP: nothing },
+    command: ["/bin/cp", "-cR", `${copy}/.`, to], cwd: to, env: { JIANSHI_RUN: `${TAG}-${randomUUID()}` },
+    signal, onData: () => {}, sweepRest: () => {},
+  });
+  // 有的东西抄不了（例如 AI 建的管道），不要紧；一样都没抄到才是出了错。
+  if (code !== 0 && !signal.aborted && !readdirSync(to).length && readdirSync(copy).length) throw new ProviderError("sandbox_missing");
 }
 
 export const removeTemp = (temp: string) => rm(temp, { recursive: true, force: true, maxRetries: 5 });
@@ -407,8 +540,11 @@ export const removeTemp = (temp: string) => rm(temp, { recursive: true, force: t
 /** 启动时调用：上次意外断掉的话，可能还有没停干净的程序、没删掉的临时文件夹。 */
 export function killLeftovers(): void {
   if (process.platform !== "darwin") return;
-  const jobs = realpathSync(dataDir) + jobsDir.slice(dataDir.length) + sep;
-  sweep(TAG, (folder) => folder.startsWith(jobs) && folder.slice(jobs.length).split(sep)[1] === "show");
+  const real = (dir: string) => realpathSync(dataDir) + dir.slice(dataDir.length) + sep;
+  const [jobs, projects] = [real(jobsDir), real(projectsDir)];
+  // 预览用的那一份：jobs/编号/show，和 projects/编号/open/show。
+  sweep(TAG, (folder) => (folder.startsWith(jobs) && folder.slice(jobs.length).split(sep)[1] === "show")
+    || (folder.startsWith(projects) && folder.slice(projects.length).split(sep).slice(1, 3).join() === "open,show"));
   for (const name of readdirSync(TEMP_ROOT)) if (name.startsWith(TEMP_NAME)) removeTemp(join(TEMP_ROOT, name)).catch(console.error);
 }
 

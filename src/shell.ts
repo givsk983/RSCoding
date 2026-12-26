@@ -26,11 +26,14 @@ export const onQuit = (listener: () => void) => { quitListeners.push(listener); 
 
 export const tellShell = (message: object) => port?.postMessage(message);
 
-/** 请外壳弹出选文件夹的窗口。用户取消时返回 undefined。 */
-export function askFolder(prompt: string): Promise<string | undefined> {
+/** 请外壳做一件事，等它的回答。 */
+export function askShell(message: object): Promise<any> {
   const id = randomUUID();
   return new Promise((resolve) => {
-    waiting.set(id, ({ folder }) => resolve(folder));
-    tellShell({ type: "pick-folder", id, prompt });
+    waiting.set(id, resolve);
+    tellShell({ ...message, id });
   });
 }
+
+/** 请外壳弹出选文件夹的窗口。用户取消时返回 undefined。 */
+export const askFolder = async (prompt: string): Promise<string | undefined> => (await askShell({ type: "pick-folder", prompt })).folder;

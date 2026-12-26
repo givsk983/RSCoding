@@ -1,16 +1,25 @@
 // 每组检查都用它：在一个临时文件夹里启动真的后台，AI 全换成假的，不花额度，也碰不到用户的数据。
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createServer as createSite } from "node:http";
+import { createServer } from "node:net";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const fakes = join(import.meta.dirname, "fakes");
 /** 渐识渐行的源代码在哪里。 */
 export const APP = join(import.meta.dirname, "..");
 const server = join(APP, "src", "server.ts");
 
+/**
+ * 是不是在渐识渐行的副本里跑：用渐识渐行让 AI 改渐识渐行自己的时候。那里没有网络，后台要带着这两个环境变量才开得起来
+ * （见 src/sandbox.ts 的 layGuard），临时文件也只能放在 TMPDIR。
+ */
+export const boxed = Boolean(process.env.JIANSHI_PORTS);
+const { JIANSHI_PORTS, NODE_OPTIONS = "" } = process.env;
+
 /** 临时文件夹。不能用系统默认的那个，它在 /private/var 里，渐识渐行不许把那里当项目。 */
-const base = process.env.JIANSHI_TEST_DIR ?? "/tmp/jianshi-check";
+const base = process.env.JIANSHI_TEST_DIR ?? join(boxed ? process.env.TMPDIR : "/tmp", "jianshi-check");
 mkdirSync(base, { recursive: true });
 export const root = realpathSync(base);
 
@@ -41,15 +50,69 @@ export function prepare(name) {
 const running = new Set();
 process.on("exit", () => running.forEach((p) => p.kill()));
 
-/** 启动后台。传了 data 就接着用那份数据，不传就从空的开始。mode 是假 agy 的表现。 */
-export async function start(name, port, { mode, env = {}, data } = {}) {
+const ELECTRON = join(APP, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron");
+/** 有没有装 Electron。没装就开不了看网页的窗口，那几组跳过。 */
+export const hasElectron = existsSync(ELECTRON);
+/** 用 Electron 运行一个脚本，等它结束。 */
+export const runElectron = (args, env) => new Promise((resolve) => {
+  const p = spawn(ELECTRON, args, { stdio: "ignore", env: { PATH: "/usr/bin:/bin", HOME: root, ...env } });
+  running.add(p);
+  p.on("close", (code) => { running.delete(p); resolve(code); });
+});
+
+/** 开一个看不见的窗口，像用户一样点页面。run 在页面里运行一段代码，inside 在页面里嵌着的网页里运行。 */
+export async function openPage(name) {
+  const p = spawn(ELECTRON, [join(import.meta.dirname, "electron", "page.mjs")], { stdio: ["ignore", "ignore", "ignore", "ipc"], env: { PATH: "/usr/bin:/bin", HOME: root, CHECK_WINDOW: join(root, name, "page") } });
+  running.add(p);
+  const waiting = new Map();
+  const gone = new Promise((resolve) => p.on("close", resolve)).finally(() => running.delete(p));
+  const ready = new Promise((resolve) => waiting.set(0, { resolve }));
+  p.on("message", ({ id, value, error }) => {
+    const { resolve, reject } = waiting.get(id) ?? {};
+    if (!waiting.delete(id)) return; // 太晚了，已经不等了
+    if (error) reject(new Error(error));
+    else resolve(value);
+  });
+  let count = 0;
+  /** 问的时候网页正好换了，回答就永远不会来，所以要有时限。 */
+  const ask = (what, given, ms = 15_000) => new Promise((resolve, reject) => {
+    const id = ++count;
+    const timer = setTimeout(() => { if (waiting.delete(id)) reject(new Error(`页面没有回答：${what} ${JSON.stringify(given)}`)); }, ms);
+    waiting.set(id, { resolve: (value) => { clearTimeout(timer); resolve(value); }, reject: (error) => { clearTimeout(timer); reject(error); } });
+    p.send({ id, name: what, ...given });
+  });
+  await ready;
+  const run = (code) => ask("run", { code });
+  return {
+    run, inside: (code) => ask("run", { code, frame: true }, 1500), size: (width) => ask("size", { width }), load: (url) => ask("load", { url }), seen: () => ask("seen"),
+    /** 等到页面里这句话成立，最多 8 秒；等不到就把当时的样子报出来。 */
+    until: async (code) => {
+      for (let i = 0; i < 160; i++) {
+        if (await run(`return Boolean(${code})`)) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(`等不到：${code}\n${await run("return document.body.innerText")}`);
+    },
+    close: () => { p.kill(); return gone; },
+  };
+}
+
+/**
+ * 启动后台。传了 data 就接着用那份数据，不传就从空的开始。mode 是假 agy 的表现。
+ * electron 是在真的 Electron 里启动，AI 能看网页（见 electron/main.js），flags 是另外给 Electron 的参数。
+ */
+export async function start(name, port, { mode, env = {}, data, electron = false, flags = [] } = {}) {
   const home = join(root, name, "home");
   const dir = data ?? prepare(name).dir;
   if (mode) writeFileSync(join(home, "agy-mode"), mode);
-  const p = spawn(process.execPath, ["--import", join(fakes, "network.mjs"), server], {
+  const network = join(fakes, "network.mjs");
+  const p = spawn(electron ? ELECTRON : process.execPath, electron ? [...flags, join(import.meta.dirname, "electron")] : ["--import", network, server], {
+    stdio: ["pipe", "pipe", "pipe", ...(electron ? ["ipc"] : [])],
     env: {
-      PATH: `${home}/.local/bin:/usr/bin:/bin`, HOME: home, PORT: String(port), JIANSHI_DATA_DIR: dir, JIANSHI_NO_OPEN: "1",
+      PATH: `${home}/.local/bin:${electron ? `${dirname(process.execPath)}:` : ""}/usr/bin:/bin`, HOME: home, PORT: String(port), JIANSHI_DATA_DIR: dir, JIANSHI_NO_OPEN: "1",
       GEMINI_API_KEY: "must-not-leak", ANTHROPIC_API_KEY: "must-not-leak", ...env,
+      ...(boxed && { JIANSHI_PORTS, NODE_OPTIONS: `${NODE_OPTIONS} ${env.NODE_OPTIONS ?? ""}`.trim() }),
+      ...(electron && { CHECK_SERVER: server, CHECK_NETWORK: network, CHECK_WINDOW: join(root, name, "window") }),
     },
   });
   running.add(p);
@@ -59,7 +122,7 @@ export async function start(name, port, { mode, env = {}, data } = {}) {
   p.stderr.on("data", (chunk) => { log += chunk; });
 
   const O = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < (electron ? 400 : 100); i++) {
     if (await fetch(`${O}/api/state`).then(() => true, () => false)) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -132,6 +195,8 @@ export async function start(name, port, { mode, env = {}, data } = {}) {
     calls: () => (existsSync(`${home}/calls.jsonl`)
       ? readFileSync(`${home}/calls.jsonl`, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []),
     stop: () => { p.kill(); return exited; },
+    /** 看网页的窗口现在开着几个、有没有露出来过。只有 electron 时能问。 */
+    windows: () => new Promise((resolve) => { p.once("message", resolve); p.send("windows"); }),
   };
 }
 
@@ -176,6 +241,46 @@ export function nodeProject(folder, scripts, packs = []) {
   writeFileSync(join(folder, "package-lock.json"), JSON.stringify({ name: "demo", version: "1.0.0", lockfileVersion: 3, requires: true, packages }));
 }
 
+/** 假的 npm 官网，经过本机代理去连，不联网。env 交给 start；asked 是有谁来要过什么。 */
+export async function fakeNpm() {
+  const HOST = "http://registry.test/";
+  const shelf = {};
+  const asked = [];
+  let [slow, down] = [() => false, () => false];
+  /** 上架一个包。days 是几天前发布的。 */
+  const publish = (name, version, days, more = {}) => {
+    const temp = join(root, "shelf", `${process.pid}-${name}-${version}`);
+    mkdirSync(join(temp, "package"), { recursive: true });
+    const info = { name, version, ...more };
+    writeFileSync(join(temp, "package", "package.json"), JSON.stringify(info));
+    writeFileSync(join(temp, "package", "index.js"), `module.exports = "${name} ${version}"`);
+    const tgz = execFileSync("/usr/bin/tar", ["-czf", "-", "-C", temp, "package"]);
+    const file = `${name}/-/${name}-${version}.tgz`;
+    shelf[file] = tgz;
+    const entry = shelf[name] ??= { name, versions: {}, time: {}, "dist-tags": {} };
+    const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+    entry.versions[version] = { ...info, dist: { tarball: HOST + file, integrity }, ...(more.scripts && { hasInstallScript: true }) };
+    entry.time[version] = new Date(Date.now() - days * 86_400_000).toISOString();
+    entry["dist-tags"].latest = version;
+  };
+  const site = createSite((req, res) => {
+    const path = decodeURIComponent(req.url.replace(HOST, "").replace(/^\//, ""));
+    asked.push(path);
+    if (slow(path)) return; // 一直不回
+    if (down(path)) return void req.socket.destroy();
+    const found = shelf[path];
+    if (!found) return void res.writeHead(404, { "content-type": "application/json" }).end("{}");
+    res.end(Buffer.isBuffer(found) ? found : JSON.stringify(found));
+  });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  return {
+    HOST, shelf, asked, publish, env: { JIANSHI_NPM_REGISTRY: HOST, HTTP_PROXY: `http://127.0.0.1:${site.address().port}` },
+    /** 要哪些东西时一直不回、直接断开。 */
+    slow: (which) => { slow = which; }, down: (which) => { down = which; },
+    close: () => { site.close(); site.closeAllConnections(); },
+  };
+}
+
 /** 开一个项目，选好文件夹。work 用来派活。 */
 export async function openProject(app, folder) {
   writeFileSync(join(app.home, "pick"), folder);
@@ -184,15 +289,15 @@ export async function openProject(app, folder) {
   await app.json(`${B}/folder`);
   const go = async (path, body) => { const response = await app.post(B + path, body); return response.ok ? null : response.json(); };
   let count = 0;
-  /** 派一件事，等它做完。code 是假 AI 要运行的代码。 */
-  const work = async (code) => {
+  /** 派一件事，等它做完。code 是假 AI 要运行的代码，more 是另外要告诉后台的，wait 为 false 时不等。 */
+  const work = async (code, model = "claude-sonnet-5-6", more = {}, wait = true) => {
     const { ideas } = await app.json(`${B}/ideas`, { text: `事${++count}` });
     const idea = ideas.at(-1).id;
-    const failed = await go("/jobs", { idea, model: "claude-sonnet-5-6", text: `脚本:${code}` });
+    const failed = await go("/jobs", { idea, model, text: `脚本:${code}`, ...more });
     if (failed) throw new Error(JSON.stringify(failed));
     const mine = ({ jobs }) => jobs.find((job) => job.idea_id === idea);
     const watching = await app.watch(id); // 每件事自己看着，同时等几件也不会抢
-    await watching.until((data) => ["ready", "stopped"].includes(mine(data)?.status));
+    await watching.until((data) => (wait ? ["ready", "stopped"].includes(mine(data)?.status) : mine(data)));
     const job = () => mine(watching.data);
     const until = (ready) => watching.until((data) => ready(mine(data)));
     return {
@@ -208,7 +313,20 @@ export async function openProject(app, folder) {
       },
     };
   };
-  return { id, B, work };
+  /** 打开项目现在的样子。没打开就返回 needs 或者报错，打开了返回网址，起不来返回原因。 */
+  const open = async (install = false) => {
+    const answer = await app.json(`${B}/open`, { install });
+    if (answer.error || answer.needs) return answer;
+    const watching = await app.watch(id); // 现在才开始看，不然看到的是重新打开之前的
+    try {
+      const { opened } = await watching.until(({ opened: now }) => now.doing === "on" || (!now.doing && now.error));
+      return opened.url ?? opened.error;
+    } finally {
+      watching.close();
+    }
+  };
+  const opened = async () => (await app.get(B)).opened;
+  return { id, B, work, open, opened, close: () => app.json(`${B}/close`) };
 }
 
 /** 渐识渐行为装依赖和预览启动的程序，现在还有哪些。folder 是这一组检查的数据文件夹。 */
@@ -216,8 +334,30 @@ export function leftovers(folder) {
   const read = (file, args) => spawnSync(file, args, { encoding: "utf8", maxBuffer: 50_000_000 }).stdout;
   const tag = createHash("sha256").update(folder).digest("hex").slice(0, 12);
   const marked = read("/bin/ps", ["-Aww", "-E", "-o", "pid=,command="]).split("\n").filter((line) => line.includes(`JIANSHI_RUN=${tag}`));
-  const here = read("/usr/sbin/lsof", ["-w", "-a", "-u", String(process.getuid()), "-d", "cwd", "-Fpn"]).split(/^p/m).filter((part) => part.includes(`\nn${folder}/jobs/`));
+  const here = read("/usr/sbin/lsof", ["-w", "-a", "-u", String(process.getuid()), "-d", "cwd", "-Fpn"]).split(/^p/m).filter((part) => /^n(.*)$/m.test(part) && ["jobs", "projects"].some((name) => part.includes(`\nn${folder}/${name}/`)));
   return new Set([...marked, ...here].map((line) => Number.parseInt(line, 10))).size;
 }
+
+// ---------- 动手时开本机的服务（见 src/sandbox.ts 的 openPorts） ----------
+
+/** 该行得通的：自己开一个服务，另一个程序去连。成了会说“服务通了”。 */
+export const TALK = `node -e 'require("http").createServer((q,r)=>{r.end("服务通了");setTimeout(()=>process.exit(),50)}).listen(3000)' & sleep 0.4; node -e 'fetch("http://localhost:3000").then(r=>r.text()).then(console.log)'; wait`;
+const dial = (port) => `node -e 'require("net").connect(${port},"127.0.0.1",()=>process.exit()).on("error",()=>process.exit(1))'`;
+/** 借着它往外闯，每一条都该失败。port 是外面的一个程序，pipe 是外面的一条管道。 */
+export const sneaks = (port, pipe) => ({
+  像连自己的服务一样连外面: dial(port), 绕开管道去连: `env -u NODE_OPTIONS ${dial(port)}`,
+  绕开管道去监听: `env -u NODE_OPTIONS node -e 'require("net").createServer().listen(0,"127.0.0.1",()=>process.exit()).on("error",()=>process.exit(1))'`,
+  连外面的管道: `curl -sS -m 3 --unix-socket ${pipe} http://x/`, 写到放管道的地方外面: 'echo x > "$(dirname "$JIANSHI_PORTS")-bad"',
+});
+/** 外面的一条管道，有谁连过来就数一次。 */
+export async function outsidePipe() {
+  const path = `/private/tmp/jianshi-outside-${process.pid}.sock`;
+  let knocks = 0;
+  const pipe = createServer((socket) => { knocks++; socket.end("HTTP/1.0 200 OK\r\n\r\nCANARY"); });
+  await new Promise((resolve) => pipe.listen(path, resolve));
+  return { path, knocks: () => knocks, close: () => pipe.close() };
+}
+/** 动手用完后，放管道的临时文件夹有没有收拾掉。folder 是这一组检查的数据文件夹。 */
+export const pipesLeft = (folder) => readdirSync("/private/tmp").filter((name) => name.startsWith(`jianshi-${createHash("sha256").update(folder).digest("hex").slice(0, 12)}-`));
 
 export const ALL = ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6.2-sol", "gemini-4-hydrogen"];

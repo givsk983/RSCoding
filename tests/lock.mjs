@@ -1,34 +1,11 @@
 // 补锁文件：从零做的项目、AI 新加的依赖也能装。npm 官网换成假的，经过本机代理去连，不联网。
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { join } from "node:path";
-import { checker, leftovers, openProject, root, start } from "./lib.mjs";
+import { checker, fakeNpm, leftovers, openProject, start } from "./lib.mjs";
 
 const { ok, end } = checker("补锁文件");
-const HOST = "http://registry.test/";
-
-// ---------- 假的 npm 官网 ----------
-const shelf = {};
-const asked = [];
-let slow = false;
-/** 上架一个包。days 是几天前发布的。 */
-function publish(name, version, days, more = {}) {
-  const temp = join(root, "shelf", `${name}-${version}`);
-  mkdirSync(join(temp, "package"), { recursive: true });
-  const info = { name, version, ...more };
-  writeFileSync(join(temp, "package", "package.json"), JSON.stringify(info));
-  writeFileSync(join(temp, "package", "index.js"), `module.exports = "${name} ${version}"`);
-  const tgz = execFileSync("/usr/bin/tar", ["-czf", "-", "-C", temp, "package"]);
-  const file = `${name}/-/${name}-${version}.tgz`;
-  shelf[file] = tgz;
-  const entry = shelf[name] ??= { name, versions: {}, time: {}, "dist-tags": {} };
-  const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
-  entry.versions[version] = { ...info, dist: { tarball: HOST + file, integrity }, ...(more.scripts && { hasInstallScript: true }) };
-  entry.time[version] = new Date(Date.now() - days * 86_400_000).toISOString();
-  entry["dist-tags"].latest = version;
-}
+const npm = await fakeNpm();
+const { HOST, shelf, asked, publish } = npm;
 publish("word", "1.0.0", 30);
 publish("word", "1.1.0", 20);
 publish("word", "1.2.0", 1);
@@ -44,17 +21,7 @@ publish("rotten", "1.0.0", 30);
 delete shelf["rotten/-/rotten-1.0.0.tgz"]; // 查得到，下载不到
 publish("viagit", "1.0.0", 30, { dependencies: { x: "github:a/b" } });
 
-const registry = createServer((req, res) => {
-  const path = decodeURIComponent(req.url.replace(HOST, "").replace(/^\//, ""));
-  asked.push(path);
-  if (slow) return; // 一直不回
-  const found = shelf[path];
-  if (!found) return void res.writeHead(404, { "content-type": "application/json" }).end("{}");
-  res.end(Buffer.isBuffer(found) ? found : JSON.stringify(found));
-});
-await new Promise((resolve) => registry.listen(0, "127.0.0.1", resolve));
-
-const app = await start("lock", 4488, { env: { JIANSHI_NPM_REGISTRY: HOST, HTTP_PROXY: `http://127.0.0.1:${registry.address().port}` } });
+const app = await start("lock", 4488, { env: npm.env });
 const read = (...path) => readFileSync(join(...path), "utf8");
 const settled = ({ tryout }) => tryout && !tryout.doing && (tryout.error || tryout.deps === "done");
 const lockOf = (...path) => JSON.parse(read(...path, "package-lock.json")).packages;
@@ -132,7 +99,7 @@ for (const job of [linked, broken, partial]) await job.act("discard");
 
 // ---------- 做到一半 ----------
 rmSync(join(app.dir, "npm-cache"), { recursive: true, force: true });
-slow = true;
+npm.slow(() => true);
 const half = await zero.work(edit('p.dependencies.other="^1.0.0"'));
 const waiting = async () => { const n = asked.length; await half.act("install"); while (asked.length === n) await new Promise((resolve) => setTimeout(resolve, 20)); };
 await waiting();
@@ -143,7 +110,7 @@ await waiting();
 ok(await half.act("apply") === null && leftovers(app.dir) === 0 && read(empty, "package-lock.json") === original, "装到一半点采用：先停下，再采用做好的");
 await half.until(({ status }) => status === "applied");
 ok(half.job().status === "applied" && !half.job().changes.some(({ path }) => path === "package-lock.json"), "半截的锁文件不会混进去", half.job());
-slow = false;
+npm.slow(() => false);
 
 // ---------- 两件事都加了依赖 ----------
 await half.act("undo");
@@ -167,7 +134,6 @@ ok(["greet", "word", "other", "extra"].every((name) => versionOf(lockOf(empty), 
 
 ok(!/Error/.test(app.log()), "后台无报错", app.log());
 await app.stop();
-registry.close();
-registry.closeAllConnections();
+npm.close();
 ok(leftovers(app.dir) === 0, "没有留在后台的程序");
 end();

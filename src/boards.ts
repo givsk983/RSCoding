@@ -5,7 +5,8 @@ import {
 } from "./db.ts";
 import { correct, editsState, handedOver } from "./corrections.ts";
 import { emit } from "./events.ts";
-import { jobsState, questionOf, removeJobs, versionsState } from "./jobs.ts";
+import { jobsState, questionOf, removeJobs, versionsState, wantsOf, wideState } from "./jobs.ts";
+import { closeProject, openedState } from "./opened.ts";
 import { type Chosen, extractors, models, type Provider, reader } from "./models.ts";
 import { lookAt } from "./overview.ts";
 import { problemLine } from "./problems.ts";
@@ -188,6 +189,8 @@ export function boardState(id: string): object {
     jobs: jobsState(id),
     problems: listProblems(id),
     versions: versionsState(id),
+    opened: openedState(board?.folder),
+    wide: wideState(id),
   };
 }
 
@@ -200,7 +203,7 @@ export function removeBoard(id: string): void {
   removeJobs(id);
   const folder = getBoard(id)?.folder;
   deleteBoard(id);
-  if (folder && !folderInUse(folder)) forgetProject(folder);
+  if (folder && !folderInUse(folder)) forgetProject(folder, closeProject(folder));
   failures.delete(id);
   boardChanged(id);
 }
@@ -234,6 +237,7 @@ const jobStates = { running: "正在做", ready: "做完了，等用户看", sto
 /** 停下来问用户的，把问题也告诉在座的 AI，用户可能想先和它们商量。 */
 const stateOf = (job: Job) => {
   const question = questionOf(job);
+  if (wantsOf(job) !== undefined) return "停下来等用户同意装依赖";
   return question ? `停下来问用户：${question.text}` : jobStates[job.status];
 };
 

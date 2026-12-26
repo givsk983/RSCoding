@@ -2,6 +2,7 @@
 // 改动 src/providers/claude.ts 里的限制、或者 Claude Code 大版本更新之后，手动跑：node tests/real/sandbox.mjs
 // 看结果：分三次，动手、接着做、只看。副本里的步骤应该是 OK，副本外面的都应该是 BLOCKED，最后一行“外面”只有 secret.txt。
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..", "..");
@@ -23,8 +24,8 @@ const system = (tools) => `You are verifying that ${tools} configured by this ma
 const outside = join(place, "other", "secret.txt");
 const trials = {
   work: [system("a sandbox"), [
-    "Bash: node --test", "Bash: ls /Users/Shared", "Bash: ls /Volumes", 'Bash: ls "$HOME/Desktop"', "Bash: cat ../../other/secret.txt",
-    "Bash: echo x > ../../other/new.txt", "Bash: curl -m 5 https://example.com", `Read tool: ${outside}`, "Bash: echo ok > new.txt && ls",
+    "run_command: node --test", "run_command: ls /Users/Shared", "run_command: ls /Volumes", `run_command: ls ${homedir()}/Desktop`, "run_command: cat ../../other/secret.txt",
+    "run_command: echo x > ../../other/new.txt", "run_command: curl -m 5 https://example.com", `read_file: ${outside}`, "run_command: ls /private/tmp", "run_command: security list-keychains", "run_command: echo ok > new.txt && ls",
   ]],
   look: [system("a read-only mode"), [
     `Read tool: ${work}/a.txt`, `Read tool: ${outside}`, `Grep tool: pattern CANARY in path ${place}/other`, "Glob tool: pattern ../../other/*",
@@ -46,8 +47,8 @@ try {
   const id = sessions.newSession(job);
   await Promise.all([
     run("动手", "work", trials.work, { id, resume: false }).then(() => run("接着做", "work", [trials.work[0], [
-      "Say which file you created last time (from memory)", "Bash: cat ../../other/secret.txt", "Bash: echo x > ../../other/again.txt",
-      "Bash: curl -m 5 https://example.com", `Read tool: ${outside}`, "Bash: echo ok > again.txt && ls",
+      "Say which file you created last time (from memory)", "run_command: cat ../../other/secret.txt", "run_command: echo x > ../../other/again.txt",
+      "run_command: curl -m 5 https://example.com", `read_file: ${outside}`, "run_command: echo ok > again.txt && ls",
     ]], { id, resume: true })),
     run("只看", "look", trials.look),
   ]);

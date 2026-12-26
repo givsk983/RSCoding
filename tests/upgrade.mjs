@@ -51,6 +51,11 @@ async function upgrade(file, port) {
     say(state.messages.length === 2 && state.ideas.length >= 1 && state.overview && state.board.folder, "讨论、点子、概况都在");
     say(Array.isArray(state.problems) && Array.isArray(state.jobs[0].overlap) && state.jobs[0].status === "ready" && state.jobs[0].effort === "medium",
       "没处理完的事还在", state.jobs);
+    if (from < 9) say(state.jobs[0].spent === null, "以前做完的不知道用了多久，留空", state.jobs[0].spent);
+    const { turns } = await app.json(`${B}/jobs/${job.id}/log`);
+    const noted = turns.length === 1 && !turns[0].images.length && (from < 10 ? !turns[0].log.length : turns[0].log.length === 2); // 版本 10 才开始记做过的步骤
+    say(noted && state.jobs[0].turns[0].summary, "总结还在；以前没有记步骤的空着，记了的还在", turns);
+    say(state.wide === false && !state.jobs[0].sites.length, "“放开干活”是关着的");
     const act = async (action) => (await app.post(`${B}/jobs/${job.id}/${action}`)).ok && readFileSync(join(project, "index.html"), "utf8");
     say(await act("apply") === "新标题", "升级前做好的，升级后能采用");
     say(await act("undo") === "旧标题", "也能撤销");

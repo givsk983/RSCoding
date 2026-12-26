@@ -1,8 +1,8 @@
 // 预览：点“采用”之前，先看到做好的样子。两种：能直接打开的网页，和 package.json 里有 dev 或 start 的项目。
 // 看到的是“采用之后的样子”。网页由渐识渐行自己开门，只有这台电脑能进（127.0.0.1），端口由系统挑，不会撞。
 import { execFile } from "node:child_process";
-import { createReadStream, readFileSync } from "node:fs";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { type AddressInfo, connect, createServer as createGate, type Server, type Socket } from "node:net";
 import { dirname, extname, join } from "node:path";
@@ -10,8 +10,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { depsIn, type Needs } from "./deps.ts";
 import { ProviderError } from "./providers/types.ts";
-import { makeTemp, removeTemp, runNpm } from "./sandbox.ts";
-import { type Change, fileAt, finished, layOut } from "./workspace.ts";
+import { layGuard, makeTemp, removeTemp, runNpm } from "./sandbox.ts";
+import { fileAt, layOut } from "./workspace.ts";
 
 const HOST = "127.0.0.1";
 /** 等这么久还没有网页，就当作起不来。 */
@@ -22,6 +22,12 @@ const MAX_REASON = 1500;
 
 export type Way = "static" | "script";
 
+/** 要看的是哪些文件：每个文件的相对位置，和它现在放在哪里。deps 是装着依赖的那个文件夹。 */
+export interface Scene {
+  files: Map<string, string>;
+  deps: string;
+}
+
 /** 先打开哪个网页：最外层的 index.html 优先，其次是最浅的。 */
 function firstPage(files: Iterable<string>): string | undefined {
   const rank = (path: string) => path.split("/").length * 2 + (/(^|\/)index\.html?$/i.test(path) ? 0 : 1);
@@ -29,14 +35,24 @@ function firstPage(files: Iterable<string>): string | undefined {
 }
 
 /** 能用哪种办法预览；都不行就是 null。 */
-export function wayOf(jobDir: string, changes: Change[], { script }: Needs): Way | null {
-  return script ? "script" : firstPage(finished(jobDir, changes).keys()) ? "static" : null;
+export function wayOf(files: Iterable<string>, { script }: Needs): Way | null {
+  return script ? "script" : firstPage(files) ? "static" : null;
 }
 
-/** 开门，返回系统挑的端口。 */
-const open = (server: Server, port = 0) => new Promise<number>((resolve, reject) => {
-  server.once("error", reject).listen(port, HOST, () => resolve((server.address() as AddressInfo).port));
+const listen = (server: Server, port: number) => new Promise<number>((resolve, reject) => {
+  server.once("error", reject).listen(port, HOST, () => {
+    server.off("error", reject);
+    resolve((server.address() as AddressInfo).port);
+  });
 });
+/** 开门，返回端口。没说要哪个、或者要的那个被别的程序占着，就由系统挑。 */
+const open = (server: Server, wanted = 0) => listen(server, wanted).catch((error) => {
+  if (!wanted || error.code !== "EADDRINUSE") throw error;
+  return listen(server, 0);
+});
+
+/** 能看了。said 是运行的程序到现在说过的话，最后那一段。 */
+type OnReady = (url: string, said: () => string) => void;
 
 /** 一直等到被停掉。 */
 const until = (signal: AbortSignal) => new Promise<void>((resolve) => {
@@ -74,8 +90,7 @@ function send(res: ServerResponse, file: string, size: number, type: string, ran
   createReadStream(file, { start, end }).on("error", () => res.destroy()).pipe(res);
 }
 
-async function showStatic(jobDir: string, changes: Change[], signal: AbortSignal, onReady: (url: string) => void): Promise<void> {
-  const files = finished(jobDir, changes);
+async function showStatic({ files }: Scene, wanted: number | undefined, signal: AbortSignal, onReady: OnReady): Promise<void> {
   const page = firstPage(files.keys());
   if (!page) throw new ProviderError("preview_none");
   const folder = dirname(page);
@@ -103,9 +118,9 @@ async function showStatic(jobDir: string, changes: Change[], signal: AbortSignal
     // 走到这里的错误，多半是地址写坏了。
     answer(req, res).catch(() => (res.headersSent ? res.destroy() : res.writeHead(400).end()));
   });
-  port = await open(server);
+  port = await open(server, wanted);
   try {
-    onReady(`http://${HOST}:${port}/${page.split("/").map(encodeURIComponent).join("/")}`);
+    onReady(`http://${HOST}:${port}/${page.split("/").map(encodeURIComponent).join("/")}`, () => "");
     await until(signal);
   } finally {
     server.close();
@@ -114,8 +129,6 @@ async function showStatic(jobDir: string, changes: Change[], signal: AbortSignal
 }
 
 // ---------- 要运行的项目 ----------
-
-const guard = join(import.meta.dirname, "preview-guard.cjs");
 
 /** 问一条管道要首页，看它是不是网页。没有回应时是 undefined。 */
 const ask = (socketPath: string, port: number) => new Promise<"page" | "other" | undefined>((resolve) => {
@@ -168,11 +181,12 @@ function reasonOf(log: string): string {
 }
 
 async function showScript(
-  jobDir: string, changes: Change[], script: string, signal: AbortSignal, onReady: (url: string) => void,
+  jobDir: string, { files, deps }: Scene, script: string, wanted: number | undefined, signal: AbortSignal, onReady: OnReady,
 ): Promise<void> {
   const show = join(jobDir, "show");
   const temp = await makeTemp();
-  const pipes = join(temp, "ports");
+  const guarded = layGuard(temp);
+  const pipes = guarded.JIANSHI_PORTS;
   const sockets = new Set<Socket>();
   // 程序出了事要停，用户点了停止也要停。
   const over = new AbortController();
@@ -194,21 +208,18 @@ async function showScript(
   const said = () => (run?.log() ?? "").replaceAll(`${show}/`, "").replaceAll(show, "副本").replaceAll(temp, "临时文件夹").trim().slice(-MAX_REASON);
   try {
     await rm(show, { recursive: true, force: true, maxRetries: 5 });
-    await layOut(jobDir, changes, show);
-    for (const path of depsIn(join(jobDir, "work"))) {
+    await layOut(files, show);
+    for (const path of depsIn(deps)) {
       if (signal.aborted) return;
       await mkdir(dirname(join(show, path)), { recursive: true });
-      await promisify(execFile)("/bin/cp", ["-cR", join(jobDir, "work", path), join(show, path)]);
+      await promisify(execFile)("/bin/cp", ["-cR", join(deps, path), join(show, path)]);
     }
-    await mkdir(pipes);
-    // 装成 app 后，源代码打包在一个文件里，别的程序读不到，所以另外放一份。
-    await writeFile(join(temp, "guard.cjs"), readFileSync(guard));
-    const port = await open(gate);
+    const port = await open(gate, wanted);
     if (signal.aborted) return;
     run = runNpm({
       args: ["run", script], copy: show, temp, signal: stopped,
       env: {
-        PORT: String(port), HOST, JIANSHI_PORTS: pipes, NODE_OPTIONS: `--require=${join(temp, "guard.cjs")}`,
+        PORT: String(port), HOST, ...guarded,
         // 不替用户开浏览器，不往外发统计，不盯着文件变化。
         BROWSER: "none", NEXT_TELEMETRY_DISABLED: "1", ASTRO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1", NX_DAEMON: "false",
         CHOKIDAR_USEPOLLING: "1", CHOKIDAR_INTERVAL: "60000", WATCHPACK_POLLING: "60000",
@@ -220,7 +231,7 @@ async function showScript(
     if (signal.aborted) return;
     if (!name) throw new ProviderError(ended ? reasonOf(said()) : "preview_silent", said());
     target = name;
-    onReady(addressOf(run.log(), name, port));
+    onReady(addressOf(run.log(), name, port), said);
     await Promise.race([exited, until(signal)]);
     if (!signal.aborted) throw new ProviderError("preview_died", said());
   } finally {
@@ -233,10 +244,10 @@ async function showScript(
   }
 }
 
-/** 开着预览，一直到 signal 中断。能看的时候调用 onReady；起不来、或者自己停了，就报错。 */
+/** 开着预览，一直到 signal 中断。port 是想用的端口。能看的时候调用 onReady；起不来、或者自己停了，就报错。 */
 export async function runPreview(
-  jobDir: string, changes: Change[], { script }: Needs, signal: AbortSignal, onReady: (url: string) => void,
+  jobDir: string, scene: Scene, { script }: Needs, port: number | undefined, signal: AbortSignal, onReady: OnReady,
 ): Promise<void> {
-  if (script) await showScript(jobDir, changes, script, signal, onReady);
-  else await showStatic(jobDir, changes, signal, onReady);
+  if (script) await showScript(jobDir, scene, script, port, signal, onReady);
+  else await showStatic(scene, port, signal, onReady);
 }

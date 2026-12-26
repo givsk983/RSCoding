@@ -3,7 +3,7 @@
 // 锁文件记着每个依赖的具体版本。没有、或者和 package.json 对不上时，先补一份再照着装，补的这份算进这次的改动。
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -40,6 +40,8 @@ export interface Needs {
   count: number;
   /** 从哪些网站下载。 */
   hosts: string[];
+  /** 要的东西全在 npm 官网，写法也平常。派活时就点了头的，只有这样才不再问。 */
+  plain: boolean;
   /** 自带安装脚本、但没有运行的包。 */
   skipped: string[];
   /** package.json 里能开网页的那条命令。 */
@@ -66,6 +68,8 @@ const markOf = (jobDir: string) => join(jobDir, "deps.json");
 
 /** 要用 git 下载的写法，包括 GitHub 的简写。 */
 const usesGit = (spec: unknown) => /^(git[+:@]|github:|gitlab:|bitbucket:|gist:)|\.git(#|$)|^[\w-][\w.-]*\/[\w.-]+(#|$)/.test(String(spec));
+const hostsOf = (sources: unknown[]) =>
+  [...new Set(sources.map(String).filter((source) => /^https?:/.test(source) && URL.canParse(source)).map((source) => new URL(source).hostname))];
 /** 一份 package.json 直接要的全部东西，不分是哪一类。 */
 const wantedBy = (info: unknown): Record<string, any> =>
   Object.assign({}, ...["peerDependencies", ...DEPENDENCIES].map((name) => object(object(info)[name])));
@@ -82,19 +86,42 @@ function isStale(work: string, content: any): boolean {
   });
 }
 
+/** 副本里所有的 package.json，不算装好的依赖里面的（那些重装时会先清掉）。 */
+const infosIn = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  if (entry.name === "package.json") return [join(dir, entry.name)];
+  return entry.isDirectory() && entry.name !== "node_modules" ? infosIn(join(dir, entry.name)) : [];
+});
+/** 一层套一层的设置里写的全部内容。 */
+const valuesIn = (value: unknown): unknown[] => (value && typeof value === "object" ? Object.values(value).flatMap(valuesIn) : [value]);
+/** 只写了版本号的，例如 ^1.2.0、latest、npm:别的名字@1。写了网址、文件、git 的都不算。 */
+const isPlain = (spec: unknown) => /^(npm:(@[\w.-]+\/)?[\w.-]+(@|$)|workspace:|\$)?[\w.+^~<>=|* -]*$/.test(String(spec));
+
+/**
+ * 是不是只会去 npm 官网下载。网址是 AI 能写的，照着去连，就等于让它把话带出去了，所以不平常的都要用户看过再装。
+ * 只认得准的才算，宁可多问一次：读不懂的 package.json、旧格式的锁文件、npm 也会看一眼的别的锁文件，都算不平常。
+ */
+function isAllPlain(work: string, lock: string | undefined, content: any): boolean {
+  const infos = infosIn(work).map(readJson);
+  if (infos.some((info) => !info) || (lock && !content.packages)) return false;
+  if ([...LOCKS, "yarn.lock"].some((name) => name !== lock && lstatSync(join(work, name), { throwIfNoEntry: false }))) return false;
+  const entries = Object.values(object(content.packages)).map(object);
+  return [...infos, ...entries].every((one) => [...Object.values(wantedBy(one)), ...valuesIn(object(one.overrides))].every(isPlain))
+    && entries.every(({ link, resolved, version }) => isPlain(version ?? "") && (link || resolved === undefined || String(resolved).startsWith(REGISTRY)));
+}
+
 function fingerprint(work: string, lock: string): string {
   const wanted = object(readJson(join(work, "package.json")));
   const fields = [...DEPENDENCIES, "peerDependencies", "overrides", "workspaces"].map((name) => wanted[name] ?? null);
   return createHash("sha256").update(readFileSync(join(work, lock))).update(JSON.stringify(fields)).digest("hex");
 }
 
-export function needsOf(jobDir: string): Needs {
-  const work = join(jobDir, "work");
+/** 这份副本需要什么。work 是要看的那个文件夹。 */
+export function needsOf(jobDir: string, work = join(jobDir, "work")): Needs {
   const has = (name: string) => existsSync(join(work, name));
   const wanted = readJson(join(work, "package.json"));
   const scripts = object(wanted?.scripts);
   const needs: Needs = {
-    deps: "none", lock: null, fresh: [], count: 0, hosts: [], skipped: [],
+    deps: "none", lock: null, fresh: [], count: 0, hosts: [], plain: false, skipped: [],
     script: (["dev", "start"] as const).find((name) => typeof scripts[name] === "string" && scripts[name].trim()) ?? null,
   };
   const unsupported = (why: string): Needs => ({ ...needs, deps: "unsupported", why });
@@ -113,16 +140,18 @@ export function needsOf(jobDir: string): Needs {
   const content = object(lock && readJson(join(work, lock)));
   const locked = (name: string) => (content.packages ? content.packages[`node_modules/${name}`] : object(content.dependencies)[name]);
   needs.fresh = Object.keys(direct).filter((name) => !locked(name));
+  needs.plain = isAllPlain(work, lock, content);
   if (!lock || needs.fresh.length || isStale(work, content)) {
-    return { ...needs, deps: mark ? "changed" : "todo", lock: lock ? "update" : "new", hosts: [new URL(REGISTRY).hostname] };
+    return { ...needs, deps: mark ? "changed" : "todo", lock: lock ? "update" : "new", hosts: hostsOf([REGISTRY, ...Object.values(direct)]) };
   }
   // 锁文件里列着所有系统要的包，只数这台电脑会装的。
-  const packages = Object.entries(object(content.packages ?? content.dependencies))
+  const nested = (list: unknown): [string, any][] => Object.entries(object(list)).flatMap(([name, one]) => [[name, object(one)], ...nested(object(one).dependencies)]);
+  const packages = (content.packages ? Object.entries(object(content.packages)) : nested(content.dependencies)) // 旧格式是一层套一层的
     .filter(([path, { link, os, cpu }]) => path && !link && fits(os, process.platform) && fits(cpu, process.arch));
   const sources = packages.map(([, { resolved }]) => String(resolved ?? ""));
   if (sources.some((source) => source.startsWith("git"))) return unsupported("git");
   needs.count = packages.length;
-  needs.hosts = [...new Set(sources.filter((source) => /^https?:/.test(source) && URL.canParse(source)).map((source) => new URL(source).hostname))];
+  needs.hosts = hostsOf(sources);
   // fsevents 自带编译好的文件，不跑脚本也一样用。
   needs.skipped = packages.filter(([, { hasInstallScript }]) => hasInstallScript)
     .map(([path]) => path.replace(/^.*node_modules\//, "")).filter((name) => name !== "fsevents");
@@ -236,6 +265,8 @@ export async function installDeps(jobDir: string, signal: AbortSignal): Promise<
   try {
     const { lock: missing } = needsOf(jobDir);
     await clear(jobDir);
+    // 项目里的 .npmrc 不会复制过来，所以这份只能是 AI 写的，也不算进它的改动。它能让 npm 换个地方下载、换条路走，不要它。
+    await rm(join(work, ".npmrc"), { recursive: true, force: true });
     await mkdir(npmCacheDir, { recursive: true });
     if (missing) await update();
     await install().catch(async (failure) => {
@@ -255,6 +286,30 @@ export async function installDeps(jobDir: string, signal: AbortSignal): Promise<
   }
 }
 
+/**
+ * “放开干活”时，AI 自己用 npm 装了依赖：装的和锁文件里写的对得上，就记成装好了，之后测试、预览、打开项目都照这一份用。
+ * 对不上的（只装了几个、没有锁文件、用别的工具装的）不记，用户要看成果时，照平时那样先问他要不要装。
+ */
+export function noteInstalled(jobDir: string): void {
+  try {
+    noteIfWhole(jobDir);
+  } catch (error) {
+    console.error(error); // 没看成就当作没装，不影响它做完的事
+  }
+}
+function noteIfWhole(jobDir: string): void {
+  const work = join(jobDir, "work");
+  const { deps, lock } = needsOf(jobDir);
+  if ((deps !== "todo" && deps !== "changed") || lock) return;
+  const name = lockIn(work)!;
+  /** npm 装完后，在 node_modules 里记着实际装了哪些。 */
+  const got = object(readJson(join(work, "node_modules", ".package-lock.json"))?.packages);
+  const wanted = Object.entries(object(readJson(join(work, name))?.packages)).filter(([path, { link, optional, os, cpu }]) =>
+    path.startsWith("node_modules/") && !link && !optional && fits(os, process.platform) && fits(cpu, process.arch));
+  if (!wanted.every(([path, { version }]) => got[path]?.version === version && existsSync(join(work, path)))) return;
+  writeFileSync(markOf(jobDir), JSON.stringify({ wanted: fingerprint(work, name) }));
+}
+
 /** 副本换成新的一份时，把装好的依赖搬过去，不用重装。要的东西变了的话，needsOf 会看出来。 */
 export async function moveDeps(from: string, to: string): Promise<void> {
   if (!existsSync(markOf(from))) return;
@@ -262,6 +317,24 @@ export async function moveDeps(from: string, to: string): Promise<void> {
     if (existsSync(dirname(join(to, "work", path)))) await rename(join(from, "work", path), join(to, "work", path));
   }
   await copyFile(markOf(from), markOf(to));
+}
+
+/** 把装好的依赖抄一份给另一份副本用，不用重装。硬盘上是同一份内容，不多占地方。记号最后才放，抄到一半断了不会当成装好了。 */
+export async function shareDeps(from: string, to: string): Promise<void> {
+  await clear(to);
+  for (const path of depsIn(join(from, "work"))) {
+    if (!existsSync(dirname(join(to, "work", path)))) continue;
+    await promisify(execFile)("/bin/cp", ["-cR", join(from, "work", path), join(to, "work", path)]);
+  }
+  await copyFile(markOf(from), markOf(to));
+}
+
+/** 两份要的东西一模一样，就把装好的抄过去，不用再装。 */
+export async function lendDeps(from: string, to: string): Promise<void> {
+  const work = join(to, "work");
+  const lock = lockIn(work);
+  if (!lock || needsOf(to).deps === "done" || needsOf(from).deps !== "done") return;
+  if (readJson(markOf(from)).wanted === fingerprint(work, lock)) await shareDeps(from, to);
 }
 
 /** 没有副本了，就把下载过的包也清掉。 */

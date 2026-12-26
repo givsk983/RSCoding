@@ -4,13 +4,17 @@ import { existsSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  addJob, deleteJob, dropProblemsOf, getBoard, getJob, getVersion, type Idea, isIdeaTaken, type Job, listAppliedJobs, listIdeas,
-  listJobIds, listJobs, listOtherWork, listProblems, listVersions, markInterrupted, type Problem, saveJob, setHandledProblems,
-  setIdeaStatus, setProblem, type Version,
+  addJob, addJobImages, addJobSite, addJobTime, boardsUsing, deleteJob, dropProblemsOf, getBoard, getJob, getJobImage, getVersion, type Idea, isIdeaTaken, isWide, type Job,
+  listAppliedJobs, listIdeas, listJobIds, listJobImages, listJobLogs, listJobs, listJobSites, listOtherWork, listProblems, listVersions, listWide, markInterrupted, type Problem,
+  saveJob, saveJobLog, saveWide, setHandledProblems, setIdeaStatus, setProblem, type Turn, type Version,
 } from "./db.ts";
-import { clearCache } from "./deps.ts";
+import { clearCache, type Needs, needsOf, noteInstalled } from "./deps.ts";
 import { emit } from "./events.ts";
+import { openGate } from "./gate.ts";
+import { canLook, lookGuide, openEyes } from "./look.ts";
+import { clip } from "./marks.ts";
 import { type Chosen, type Effort, type Model, models, type Provider } from "./models.ts";
+import { cleanOpened, keepDeps, lendTo, openedState, openProject, projectTouched } from "./opened.ts";
 import { jobsDir, sourceDir } from "./paths.ts";
 import { collector, reportGuide } from "./problems.ts";
 import { cleanCopies } from "./providers/agy-copies.ts";
@@ -20,17 +24,30 @@ import { type CodexRequest, findCodex, forgetThread, lastThread, workWithCodex }
 import { forgetGeminiThread, lastGeminiThread, workWithGemini } from "./providers/gemini-work.ts";
 import { availability } from "./providers/index.ts";
 import { ProviderError } from "./providers/types.ts";
-import { askGuide, takeQuestion } from "./questions.ts";
-import { killLeftovers } from "./sandbox.ts";
+import { askGuide, installGuide, takeInstall, takeQuestion } from "./questions.ts";
+import { killLeftovers, type Wide } from "./sandbox.ts";
 import { tellShell } from "./shell.ts";
-import { beginTryout, endTryout, forgetNeeds, forgetTryout, isInstalled, isInstalling, tryoutState } from "./tryout.ts";
+import { beginTryout, endTryout, forgetNeeds, forgetTryout, installNow, isInstalled, isInstalling, spotOf, tryoutState } from "./tryout.ts";
 import { changeProject, inTurn, previewRestore, restore } from "./versions.ts";
 import {
-  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, moveIn,
+  addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, markChanges, moveIn,
   reveal, settled, SPARE, undoChanges,
 } from "./workspace.ts";
+import { cleanKeeps, dropKeep, makeKeep, wideLimits } from "./wide.ts";
 
+/** 每一次最多记这么多条（做过的步骤和说过的话）、这么多字，再多就去掉最早的。 */
 const MAX_STEPS = 200;
+const MAX_LOG = 60_000;
+/** 它中途说的一段话最多记这么长。 */
+const MAX_SAY = 4000;
+/** 重新交代一遍时，最多带上用户最近发的这么多张图，省额度。 */
+const MAX_IMAGES_SENT = 10;
+/** 事情比较大、到了一次的次数上限，就自动接着做，加起来最多做这么多段。再多就停下来让用户看看，免得把额度用光。 */
+const MAX_LEGS = 3;
+/** 用户说一次话，中间最多自动装这么多回依赖。 */
+const MAX_INSTALLS = 3;
+/** 没装成，但 AI 改一改 package.json 就可能好的，让它自己改。其余的（没有网、硬盘满了）停下来告诉用户。 */
+const ITS_OWN_FAULT = ["deps_mismatch", "deps_conflict", "deps_git", "deps_gone", "deps_damaged", "deps_private", "deps_blocked", "deps_failed"];
 /** 最多几个 AI 同时动手。再多的话，订阅额度用得太快，用户也看不过来。 */
 export const MAX_RUNNING = 3;
 
@@ -47,22 +64,36 @@ export function workers(): Model[] {
 /** GPT 为什么不在能动手的里面：没登录，或者没有 Codex。 */
 export const noGpt = () => (!availability().chatgpt ? "login" : findCodex() ? null : "codex");
 
-const workerPrompt = `你替用户动手做事。用户基本没写过代码，看不懂代码。
+/** 给动手的 AI 的“环境限制”。“放开干活”时换成 wide.ts 里的那一份。 */
+const usualLimits = `- 只能读写当前文件夹。命令不能联网，所以你自己装不了依赖，要用时见“要装依赖”。
+- Node 写的程序可以在本机开服务、互相连，所以要先开后台的检查也跑得了。只在你这份副本里通，外面的连不上；别的语言写的服务开不了。用完就停掉，不要留在后台。要看网页长什么样，用“看网页”里的工具，不用自己开服务。
+- 副本里没有 .gitignore 忽略的文件和密钥文件，看到缺少它们是正常的。
+- installed 是 true 时，可以用 node_modules 里的东西跑测试和构建，不要改动它们；不是 true 时没有 node_modules，也是正常的。
+- 能不加依赖就不加。要加时，只用 npm 上常用、你确定存在的包，写进 package.json，只写版本号，不写网址。总结里说清楚加了什么、做什么用的。package-lock.json 也由应用补，不要自己写、不要改；它坏了就删掉。不要用 pnpm、yarn、bun，也不要写要用 git 下载的依赖。
+- 从零做要用依赖的网页项目时，package.json 里要有 dev 命令，.gitignore 里要有 node_modules。
+- 被限制拦住时，换一种做法，或者在总结里如实说明，不要想办法绕过。
+- 不要写入密码、密钥。需要用户自己提供的，在总结里告诉他放在哪里。
+- 应用环境可能自动附带邮箱、文件夹路径、系统版本等信息，不要写进项目，也不要提起。`;
+
+const promptOf = (wide: boolean) => `你替用户动手做事。用户基本没写过代码，看不懂代码。
 
 当前文件夹是用户项目的一份副本。你做完后，用户会看你的总结，决定要不要采用。
 
 输入是 JSON：
 - task、note：要做的这件事。
 - request：用户这次的补充要求，可能为空。
+- pictures：如果有，是用户发来的图，附在这条消息前面，数字是第几张。先看图，再动手。不要向用户提编号。
+- unseen：如果有，是用户发过、但你看不了的图有几张。要用到图里的内容时，问用户。
 - project、background：这个项目是什么、现在的样子。
 - earlier：如果有，是你之前几次做这件事时用户的要求、你的总结和你问过的话（asked），改动已经在文件夹里了。这次接着做 request。
 - installed：如果是 true，项目的依赖已经装好了。
+- look：如果是 true，你能打开网页看自己做得怎么样，见“看网页”。
 - others：如果有，是别的 AI 正在另外的副本里做的事。不要替它们做，也尽量少动和你这件事无关的地方，这样大家的改动才合得到一起。
 - known：如果有，是已经报告过的问题。
 - merge：如果有，这次只处理撞车，见下面。
 
 之后你可能再收到一个 JSON，是用户后来说的话：你问了问题，用户回答你（answering 是你问的话）；你做到一半，用户插了一句（interrupted 是 true，手里那一步可能没做完）；或者你做完了，用户想再改改。这时：
-- request 是用户说的话，可能为空，空着就是让你接着做。installed、others、known、merge 的意思不变，这次没有的就是没有。
+- request 是用户说的话，可能为空，空着就是让你接着做。${wide ? "trouble 如果有，是没装成依赖的原因；declined 如果是 true，用户这次不想装依赖，不要装" : "trouble、declined 见“要装依赖”"}。pictures、unseen、installed、look、others、known、merge 的意思不变，这次没有的就是没有。
 - 你之前的改动都还在，接着做就行，不用从头看项目。但这中间文件可能变过，要改哪个文件，先重新看一眼。
 
 怎么做：
@@ -70,18 +101,14 @@ const workerPrompt = `你替用户动手做事。用户基本没写过代码，�
 - 只做这一件事，改动尽量小，不顺手改别的。
 - 文件夹是空的，就从头做一个最小但能用的版本，优先用不需要安装东西的做法。
 - 拿不准的小事，选最合理的做法，在总结里说明你选了什么；只有用户能定的大事，见“问用户”。
-- 能检查的就检查，例如语法检查、运行项目已有的测试。临时文件放在当前文件夹里，用完删掉。
+- 动手之前，先找项目自带的检查（说明文件里写的，或者 package.json 里的 test），跑一遍，记住哪些原来就没过。没有就不用找了。
+- 改完再跑。因为你改了才没过的，修好再交，不要改检查来迁就；原来就没过的不用你修，在总结里提一句。检查太慢的，中间先跑有关的几组，交之前跑全。项目有检查的，照它的写法给这次做的事也加上。
+- 没有检查的，也要想办法试一遍，例如语法检查、写一小段程序跑跑看；动了网页的，打开看一遍。临时文件放在当前文件夹里，用完删掉。
 - 运行命令时，description 用简短的中文写，用户会看到。
+- 用户在旁边看着你做。每做完一块，用一两句大白话说说做到哪了、为什么这么做；不贴代码，不用每一步都说。
 
 环境限制：
-- 只能读写当前文件夹。命令不能联网，不能安装依赖，也不能启动网页服务。
-- 副本里没有 .gitignore 忽略的文件和密钥文件，看到缺少它们是正常的。
-- installed 是 true 时，可以用 node_modules 里的东西跑测试和构建，不要改动它们；不是 true 时没有 node_modules，也是正常的。
-- 能不加依赖就不加。要加时，只用 npm 上常用、你确定存在的包，写进 package.json 就行：你联不了网，装不了；用户点“装好并预览”时，应用会替他装好。package-lock.json 也由应用补，不要自己写、不要改；它坏了就删掉。不要用 pnpm、yarn、bun，也不要写要用 git 下载的依赖。
-- 从零做要用依赖的网页项目时，package.json 里要有 dev 命令，.gitignore 里要有 node_modules。
-- 被限制拦住时，换一种做法，或者在总结里如实说明，不要想办法绕过。
-- 不要写入密码、密钥。需要用户自己提供的，在总结里告诉他放在哪里。
-- 应用环境可能自动附带邮箱、文件夹路径、系统版本等信息，不要写进项目，也不要提起。
+${wide ? wideLimits : usualLimits}
 
 处理撞车（有 merge 时）：
 你做这件事的时候，用户的项目也变了，有几处合不到一起。文件夹已经换成项目最新的样子，你的改动里合得上的已经放好，剩下的列在 merge 里。how 的意思：
@@ -92,25 +119,57 @@ const workerPrompt = `你替用户动手做事。用户基本没写过代码，�
 - blocked：你的文件要放的位置被别的东西占着，可能是不给你看的文件、链接，或者只差大小写的文件。你的版本放在旁边，文件名后面多了 ${SPARE}。换个名字或位置放。
 没法两全时，以项目现在的样子为准，并报告 decide。总结里说清楚每一处是怎么合的。
 
+${lookGuide}
+
 ${askGuide}
 
-${reportGuide}
+${wide ? "" : `${installGuide}
 
-停下来问用户时，不用写总结。其余时候，最后一条回复是给用户的总结，用大白话，不贴代码，不超过 300 字：
+`}${reportGuide}
+
+停下来问用户${wide ? "" : "、停下来装依赖"}时，不用写总结。其余时候，最后一条回复是给用户的总结，用大白话，不贴代码，不超过 300 字：
 1. 做成了什么。
 2. 怎么试，写成逐条步骤，说清楚会看到什么。能直接打开的网页，和 package.json 里有 dev 或 start 的项目，用户采用之前就能点“预览”看到；要用依赖的，点了会先问他要不要装。
-3. 没做完的、没检查过的，如实写出来；没有就不写。已经用【问题】报告过的，不用再写一遍。`;
+3. 动了网页的，说清楚你打开看过没有：看过的，一句话说检查了什么（例如“打开网页，添加、勾选、删除都点过，手机宽度也看了”）；没看成的，说为什么。没动网页就不用提。
+4. 跑过检查的，一句话说结果（例如“项目的 20 项检查都过了”）。没做完的、没检查过的，如实写出来；没有就不写。已经用【问题】报告过的，不用再写一遍。`;
+const prompts = { usual: promptOf(false), wide: promptOf(true) };
+
+/** 用户说的一次话，可能带着图。 */
+interface Words {
+  text: string;
+  images: Buffer[];
+}
 
 interface Live {
   abort: AbortController;
+  /** 正在做第几次，从 0 数起。 */
+  turn: number;
+  /** 这一次做过的步骤和说过的话，按先后排。 */
   steps: Step[];
   /** 用户插的话。先停下手里这一步，再带着它接着做。 */
-  words?: string;
+  words?: Words;
+  /** 正放开着做（见 wide.ts）。 */
+  wide?: boolean;
+  /** 用户关掉了“放开干活”。停下来之后，照平时的规矩接着做。 */
+  shut?: boolean;
+  spent: Spent;
+  /** 用时记到了什么时候（performance.now），和定时记一次的闹钟。 */
+  since: number;
+  clock: NodeJS.Timeout;
+}
+/** 用户说一次话之后，自动接着做用掉的：到了几次上限、装了几回依赖。装完接着做时继续算，不从头算。 */
+interface Spent {
+  limits: number;
+  installs: number;
 }
 const live = new Map<string, Live>();
 
 /** 停下来等用户回答的问题；不是在等回答就没有。 */
 export const questionOf = ({ status, turns }: Job) => (status === "stopped" ? turns.at(-1)?.question : undefined);
+
+/** 停下来要装依赖，在等用户点头：它说的理由。 */
+export const wantsOf = ({ status, turns }: Job) => (status === "stopped" ? turns.at(-1)?.wants : undefined);
+const canInstall = ({ deps }: Needs) => deps === "todo" || deps === "changed";
 
 const jobDir = (id: string) => join(jobsDir, id);
 const copyOf = (id: string) => join(jobDir(id), "work");
@@ -123,10 +182,28 @@ async function removeCopy(id: string): Promise<void> {
   void cleanCopies();
 }
 
-/** 页面要显示的任务。self：改的是渐识渐行自己，采用后要重新打包安装。tryout：装依赖和预览。asking：在等用户回答的问题。 */
-export const jobsState = (boardId: string) => listJobs(boardId).map((job) => ({
-  ...job, asking: questionOf(job), steps: live.get(job.id)?.steps ?? [], self: job.folder === sourceDir, tryout: tryoutState(job),
-}));
+/**
+ * 页面要显示的任务。self：改的是渐识渐行自己，采用后要重新打包安装。tryout：装依赖和预览。asking：在等用户回答的问题。wants：在等用户同意装依赖。
+ * steps：正在做的这一次的记录，以前那几次的太长，要看时再取（jobLog）。saying：用户刚插的话，它停下手里这一步就去看。
+ */
+export const jobsState = (boardId: string) => listJobs(boardId).map((job) => {
+  const { steps = [], words } = live.get(job.id) ?? {};
+  return {
+    ...job, asking: questionOf(job), wants: wantsOf(job), steps, sites: listJobSites(job.id), self: job.folder === sourceDir, tryout: tryoutState(job),
+    ...(words && { saying: { text: words.text, pictures: words.images.length } }),
+  };
+});
+
+/** 每一次里它做过什么、说过什么，和用户发的图。 */
+export function jobLog({ id, turns }: Job): { log: Step[]; images: string[] }[] {
+  const logs = listJobLogs(id);
+  const images = listJobImages(id);
+  const running = live.get(id);
+  return turns.map((_, i) => ({
+    log: (running?.turn === i ? running.steps : logs.get(i)) ?? [],
+    images: images.filter(({ turn }) => turn === i).map((image) => `/api/images/${image.id}`),
+  }));
+}
 
 /** 这场头脑风暴选的项目有哪些历史版本，从新到旧。 */
 export function versionsState(boardId: string): Pick<Version, "id" | "kind" | "title" | "created_at">[] {
@@ -134,9 +211,27 @@ export function versionsState(boardId: string): Pick<Version, "id" | "kind" | "t
   return folder ? listVersions(folder).map(({ id, kind, title, created_at }) => ({ id, kind, title, created_at })) : [];
 }
 
+/** 这场头脑风暴选的项目，有没有打开“放开干活”。 */
+export const wideState = (boardId: string) => {
+  const folder = getBoard(boardId)?.folder;
+  return Boolean(folder && isWide(folder));
+};
+
 const changed = (boardId: string) => emit(boardId, {
   type: "jobs", jobs: jobsState(boardId), problems: listProblems(boardId), ideas: listIdeas(boardId), versions: versionsState(boardId),
+  opened: openedState(getBoard(boardId)?.folder), wide: wideState(boardId),
 });
+
+/** 项目本身有了变化，用着它的每一场都要知道。 */
+const projectChanged = (folder: string) => boardsUsing(folder).forEach(changed);
+
+/** 打开项目现在的样子。先要装依赖、或者打不开时不动手，返回它需要什么。 */
+export async function openFolder(boardId: string, agreed: boolean) {
+  const folder = getBoard(boardId)?.folder;
+  if (!folder) throw new ProviderError("no_folder");
+  checkFolder(folder); // 选好之后，文件夹可能被移走了
+  return openProject(folder, agreed, () => projectChanged(folder));
+}
 
 /** 准备好副本。返回 false 表示不用 AI 动手了：想合的地方，现在已经没有撞车。 */
 async function prepare(job: Job): Promise<boolean> {
@@ -157,12 +252,16 @@ async function prepare(job: Job): Promise<boolean> {
     if (getJob(job.id)) saveJob(job);
   }
   await moveIn(dir);
-  return last.merge.length > 0;
+  if (last.merge.length) return true;
+  // 已经没有撞车的地方了。用户另外说了话的，还是要照着做。
+  if (!last.request && !listJobImages(job.id).some(({ turn }) => turn === job.turns.length - 1)) return false;
+  delete last.merge;
+  return true;
 }
 
 /** 每一家怎么动手。last 是上次的对话，没有或者接不上就是 undefined；run 没给 last 就是新的一段；forget 是不再接上次的。 */
 const hands: { [P in Provider]: {
-  last: (dir: string) => any;
+  last: (dir: string, system: string) => any;
   run: (request: Omit<CodexRequest, "thread">, last?: any) => Promise<string>;
   forget: (dir: string) => void;
 } } = {
@@ -172,45 +271,207 @@ const hands: { [P in Provider]: {
       workWithClaude({ ...request, mode: "work", cwd: join(dir, "work"), session: { id: last ?? newSession(dir), resume: Boolean(last) } }),
     forget: forgetSession,
   },
-  chatgpt: { last: (dir) => lastThread(dir, workerPrompt), run: (request, thread) => workWithCodex({ ...request, thread }), forget: forgetThread },
-  gemini: { last: (dir) => lastGeminiThread(dir, workerPrompt), run: (request, thread) => workWithGemini({ ...request, thread }), forget: forgetGeminiThread },
+  chatgpt: { last: (dir, system) => lastThread(dir, system), run: (request, thread) => workWithCodex({ ...request, thread }), forget: forgetThread },
+  gemini: { last: (dir, system) => lastGeminiThread(dir, system), run: (request, thread) => workWithGemini({ ...request, thread }), forget: forgetGeminiThread },
 };
 
-/** 让 AI 动手，返回它最后说的话。之前做过的，在原来那段对话里接着做；那段对话找不到了，就从头交代一遍。 */
-async function work(job: Job, { abort, steps }: Live, onText: (text: string) => void): Promise<string> {
+/**
+ * 动手之前备好依赖：项目装过的抄一份来；用户点过头的，现在装。
+ * 没装成、但 AI 改一改就可能好的，返回原因，由它去改；其余的报错停下。
+ */
+async function furnish(job: Job, { abort }: Live, onStep: (step: Step) => void): Promise<string | undefined> {
+  const { id, folder, turns } = job;
+  const last = turns.at(-1)!;
+  if (!isInstalled(id)) await lendTo(folder, jobDir(id));
+  if (!last.install || last.install === "no" || abort.signal.aborted) return undefined;
+  const needs = needsOf(jobDir(id));
+  /** 这一次点的头用掉了。之后 AI 又改了要的东西，要重新问。 */
+  const used = () => {
+    if (last.install !== "now") return;
+    delete last.install;
+    if (getJob(id)) saveJob(job);
+  };
+  if (!canInstall(needs)) {
+    used();
+    if (last.install === "always" || needs.deps === "done") return undefined;
+    return needs.deps === "none" ? "package.json 里没有写要用的依赖，没有东西要装。" : `现在还装不了这种：${needs.why}。`;
+  }
+  // 派活时就说好了的：项目本来就要的先装好。要补锁文件的，等 AI 真的用得上再装，免得平白多一处改动。
+  if (last.install === "always" && (needs.lock || !needs.plain)) return undefined;
+  onStep({ kind: "install", detail: needs.fresh.slice(0, 5).join("、") });
+  try {
+    await installNow(spotOf(job), abort.signal);
+    if (!abort.signal.aborted) used();
+    return undefined;
+  } catch (failure) {
+    if (!(failure instanceof ProviderError) || !ITS_OWN_FAULT.includes(failure.code)) throw failure;
+    used();
+    await forgetTryout(id); // 交给 AI 去改了，不用再给用户看这次的报错
+    return `${failure.code}\n${failure.message.trim().slice(-1500)}`.trim();
+  }
+}
+
+/** AI 停下来要装依赖：不用再问用户的，返回 true，直接装好接着做。error 是没法再往下做了。 */
+function mayInstall(job: Job, { spent }: Live): { go: boolean; error?: string } {
+  const needs = needsOf(jobDir(job.id));
+  const agreed = job.turns.some(({ install }) => install === "always") && needs.plain;
+  // 没有东西可装的，不用拿去问用户，直接告诉它。
+  if (canInstall(needs) && !agreed) return { go: false };
+  if (spent.installs < MAX_INSTALLS) return { go: true };
+  return { go: false, ...(!canInstall(needs) && { error: needs.deps === "unsupported" ? "deps_unsupported" : "job_too_long" }) };
+}
+
+/** 这一次的话它看到了没有。 */
+const wasHeard = ({ heard, model, summary, question, wants }: Turn) => Boolean(heard || !model || summary || question) || wants !== undefined;
+
+/** 放开时用的：上网的转接，和给这个项目准备的文件夹。没打开就没有。 */
+async function widen(job: Job, running: Live): Promise<(Wide & { close: () => void }) | undefined> {
+  const { id, folder, turns } = job;
+  if (!isWide(folder)) return undefined;
+  running.wide = true; // 马上记下，用户这时关掉开关，也停得到它
+  turns.at(-1)!.wide = true;
+  if (getJob(id)) saveJob(job);
+  const keep = await inTurn(folder, async () => makeKeep(folder));
+  let telling: NodeJS.Timeout | undefined;
+  const { port, close } = await openGate(running.abort.signal, (host, refused) => {
+    addJobSite(id, { turn: turns.length - 1, host, refused });
+    telling ??= setTimeout(() => { telling = undefined; changed(job.board_id); }, 500); // 装依赖时会一下连好几个，合在一起告诉页面
+  });
+  return { port, keep, close };
+}
+
+/** 没有哪件事在用、开关也关着，就把给这个项目准备的文件夹删掉。 */
+const tidyKeep = (folder: string) => inTurn(folder, async () => {
+  if (!isWide(folder) && ![...live].some(([id, { wide }]) => wide && getJob(id)?.folder === folder)) await dropKeep(folder);
+}).catch(console.error);
+
+/** 用户打开或关掉“放开干活”。打开的，从下一次动手开始算；关掉的，正在做的马上断网、停下，再照平时的规矩接着做。 */
+export function setWide(folder: string, on: boolean): void {
+  if (on) checkFolder(folder);
+  saveWide(folder, on);
+  if (!on) {
+    for (const [id, running] of live) {
+      if (!running.wide || getJob(id)?.folder !== folder) continue;
+      running.shut = true;
+      running.abort.abort(); // 转接跟着断（见 gate.ts）
+    }
+    void tidyKeep(folder);
+  }
+  projectChanged(folder);
+}
+
+/** 让 AI 动手，返回它最后说的话。之前做过的，在原来那段对话里接着做；那段对话找不到了，就从头交代一遍。trouble 是刚才没装成依赖的原因。 */
+async function work(job: Job, running: Live, trouble: string | undefined, onStep: (step: Step) => void, onText: (text: string) => void): Promise<string> {
+  const wide = await widen(job, running);
+  const { abort, spent } = running;
   const { id, title: task, note, turns } = job;
   const dir = jobDir(id);
   const board = getBoard(job.board_id)!;
-  const { request, merge } = turns.at(-1)!;
-  const before = turns.at(-2);
+  const latest = turns.at(-1)!;
+  const { merge, install } = latest;
+  // 在原来的对话里，它看到了第几次。后面的话还没到它那里就停下了的（例如刚说完，app 就关了），这次一起告诉它。
+  const seen = turns.slice(0, -1).findLastIndex(wasHeard);
+  const before = turns[seen] as Turn | undefined;
   const others = listOtherWork(job.folder, id);
   const known = listProblems(job.board_id).filter(({ status }) => status !== "done").map((problem) => problem.title);
+  const provider = providerOf(job.model) ?? "claude";
+  // Gemini 动手时看不了图。
+  const sighted = provider !== "gemini";
+  const album = listJobImages(id);
+  /** 它开始做了，说明这次的话它看到了。 */
+  const hear = () => {
+    if (latest.heard) return;
+    latest.heard = true;
+    if (getJob(id)) saveJob(job);
+  };
+  const watched = { onText: (text: string) => { hear(); onText(text); }, onStep: (step: Step) => { hear(); onStep(step); } };
+  const eyes = canLook ? openEyes({ id, jobDir: dir, pictures: sighted, signal: abort.signal, onStep: watched.onStep }) : undefined;
+  const installed = isInstalled(id);
   const now = {
-    ...(isInstalled(id) && { installed: true }), ...(others.length && { others }), ...(known.length && { known }), ...(merge && { merge }),
+    ...(installed && { installed: true }), ...(eyes && { look: true }), ...(others.length && { others }), ...(known.length && { known }), ...(merge && { merge }),
+    ...(!sighted && album.length && { unseen: album.length }),
   };
-  const common = {
-    model: job.model, effort: job.effort as Effort, system: workerPrompt, jobDir: dir, signal: abort.signal, onText,
-    onStep: (step: Step) => {
-      steps.push(step);
-      if (steps.length > MAX_STEPS) steps.shift();
-      emit(job.board_id, { type: "step", id, steps });
-    },
+  const system = wide ? prompts.wide : prompts.usual;
+  const common = { model: job.model, effort: job.effort as Effort, system, wide, jobDir: dir, eyes, signal: abort.signal, ...watched };
+  /** 第 from 次和之后用户发的图。of 是其中某几次发的，在这批图里排第几。 */
+  const picturesFrom = (from: number) => {
+    const sent = sighted ? album.filter(({ turn }) => turn >= from).slice(-MAX_IMAGES_SENT) : [];
+    return {
+      images: sent.map((image) => getJobImage(image.id)!.toString("base64")),
+      of: (first: number, last: number) => {
+        const pictures = sent.flatMap(({ turn }, i) => (turn >= first && turn <= last ? [i + 1] : []));
+        return pictures.length ? { pictures } : {};
+      },
+    };
   };
-  const hand = hands[providerOf(job.model) ?? "claude"];
-  const last = before && hand.last(dir);
-  if (last) {
-    try {
-      return await hand.run({ ...common, input: {
-        request, ...(before.question && { answering: before.question.text }), ...(!before.question && !before.summary && { interrupted: true }), ...now,
-      } }, last);
-    } catch (error) {
-      if (!(error instanceof ProviderError) || error.code !== "session_missing") throw error;
+  const hand = hands[provider];
+  const last = before && hand.last(dir, system);
+  // 接着原来那段对话做的，要告诉它规矩变了。
+  const notice = before && Boolean(before.wide) !== Boolean(wide)
+    && `用户${wide ? "打开" : "关掉"}了“放开干活”。${wide ? "现在能上网、能自己装依赖" : "现在不能上网，也不能自己装依赖"}，照最新的“环境限制”做。`;
+  const about = { ...(trouble && { trouble }), ...(install === "no" && !installed && { declined: true }), ...(notice && { notice }) };
+  /** 做到完。到了次数上限的，接着原来那段对话做：第一次总是接着，之后要上一段真的改了东西才接着。 */
+  const toEnd = async (input: object, images: string[], from?: any): Promise<string> => {
+    let mark = "";
+    for (let first = true; ; first = false) {
+      try {
+        return await hand.run({ ...common, input, images }, from);
+      } catch (error) {
+        if (!(error instanceof ProviderError)) throw error;
+        // 刚才那段对话接不上了，和到了上限一样，停下来等用户。
+        if (!first && error.code === "session_missing") throw new ProviderError("job_too_long");
+        if (error.code !== "job_too_long" || ++spent.limits >= MAX_LEGS || abort.signal.aborted) throw error;
+        // 副本不对了的，由 perform 去说明。
+        if (!await isIntact(dir)) throw error;
+        const next = await markChanges(dir);
+        from = hand.last(dir, system);
+        if (!from || next === mark) throw error;
+        mark = next;
+        input = { request: "", interrupted: true, ...now };
+        images = []; // 刚才已经看过了
+        onStep({ kind: "more", detail: "" });
+      }
     }
+  };
+  try {
+    if (last) {
+      try {
+        const fresh = picturesFrom(seen + 1);
+        return await toEnd({
+          request: turns.slice(seen + 1).map(({ request }) => request).filter(Boolean).join("\n"),
+          ...fresh.of(seen + 1, turns.length),
+          ...(before.question && { answering: before.question.text }), ...(!before.question && !before.summary && before.wants === undefined && { interrupted: true }), ...about, ...now,
+        }, fresh.images, last);
+      } catch (error) {
+        if (!(error instanceof ProviderError) || error.code !== "session_missing") throw error;
+      }
+    }
+    const all = picturesFrom(0);
+    const earlier = turns.slice(0, -1).map(({ request, summary, question, wants }, i) => ({
+      request, ...all.of(i, i), summary, ...(question && { asked: question.text }), ...(wants !== undefined && { asked: `能不能先装依赖？${wants}` }),
+    }));
+    return await toEnd({
+      task, note, request: latest.request, ...all.of(turns.length - 1, turns.length), project: board.topic, background: board.background, ...(earlier.length && { earlier }), ...about, ...now,
+    }, all.images);
+  } finally {
+    wide?.close();
+    await eyes?.close();
+    if (wide && await isIntact(dir)) noteInstalled(dir);
   }
-  const earlier = turns.slice(0, -1).map(({ request, summary, question }) => ({ request, summary, ...(question && { asked: question.text }) }));
-  return hand.run({ ...common, input: {
-    task, note, request, project: board.topic, background: board.background, ...(earlier.length && { earlier }), ...now,
-  } });
+}
+
+/** 它说的话里，给用户看的那部分：写给渐识渐行看的几种记号去掉。text 里报告的问题已经挑走了。 */
+function spoken(text: string): string {
+  const whole = takeInstall(takeQuestion(text).rest).rest;
+  const short = clip(whole, MAX_SAY);
+  return whole.length > MAX_SAY ? `${short}…` : short;
+}
+
+/** 太长时去掉最早的。先去掉步骤，说过的话尽量留着。 */
+function trimLog(log: Step[]): void {
+  while (log.length > MAX_STEPS) log.splice(Math.max(log.findIndex(({ kind }) => kind !== "say"), 0), 1);
+  let size = log.reduce((sum, { detail }) => sum + detail.length, 0);
+  while (size > MAX_LOG) size -= log.shift()!.detail.length;
 }
 
 async function perform(id: string): Promise<void> {
@@ -219,24 +480,53 @@ async function perform(id: string): Promise<void> {
   const { abort } = running;
   const last = job.turns.at(-1)!;
   const takeProblems = collector(job, () => changed(job.board_id));
+  const onStep = (step: Step) => {
+    running.steps.push(step);
+    trimLog(running.steps);
+    emit(job.board_id, { type: "step", id, steps: running.steps });
+  };
+  const onText = (text: string) => {
+    if (!getJob(id)) return;
+    const detail = spoken(takeProblems(text));
+    if (detail) onStep({ kind: "say", detail });
+  };
   let error: string | null = null;
+  /** 不用问用户，装好依赖就接着做。 */
+  let goOn = false;
+  /** 它最后说的那段话。 */
+  let ending = "";
+  /** 半路停下了。它说完了才赶上用户关掉“放开干活”的不算，照做完的处理。 */
+  const halted = () => abort.signal.aborted && !(running.shut && (last.summary || last.question || last.wants !== undefined));
   try {
     await forgetTryout(id); // 成果要变了，开着的预览跟着停
     const needed = await prepare(job);
-    if (!needed) {
-      job.turns.pop();
-    } else if (!abort.signal.aborted) {
-      const said = await work(job, running, (text) => { if (getJob(id)) takeProblems(text); }).finally(async () => {
+    if (!needed) job.turns.pop();
+    const trouble = needed && !abort.signal.aborted ? await furnish(job, running, onStep) : undefined;
+    if (needed && !abort.signal.aborted) {
+      const said = await work(job, running, trouble, onStep, onText).finally(async () => {
         if (existsSync(jobDir(id)) && !await isIntact(jobDir(id))) throw new ProviderError("copy_broken");
       });
       if (getJob(id)) {
-        const { rest, question } = takeQuestion(takeProblems(said));
+        const final = takeProblems(said);
+        ending = spoken(final);
+        const { rest, question } = takeQuestion(final);
+        const { rest: summary, why } = takeInstall(rest);
         if (question) last.question = question;
-        else last.summary = rest;
+        else if (why === undefined) last.summary = summary;
+        else {
+          last.wants = why;
+          const next = mayInstall(job, running);
+          goOn = next.go;
+          if (goOn) running.spent.installs++;
+          if (next.error) {
+            error = next.error;
+            delete last.wants;
+          }
+        }
       }
     }
-    if (!abort.signal.aborted) {
-      if (last.merge && !last.question && !await settled(jobDir(id), last.merge)) {
+    if (!halted()) {
+      if (last.merge && !last.question && last.wants === undefined && !await settled(jobDir(id), last.merge)) {
         last.summary = "";
         error = "merge_unfinished";
       }
@@ -247,27 +537,52 @@ async function perform(id: string): Promise<void> {
     if (error === "copy_broken") job.changes = []; // 成果跟着副本一起没了
     if (!(failure instanceof ProviderError)) console.error(failure);
   }
+  // 最后那段话已经写成总结、问题或者理由了，记录里不再写一遍。
+  const { kind, detail } = running.steps.at(-1) ?? {};
+  if (kind === "say" && detail === ending && (last.summary || last.question || last.wants !== undefined)) running.steps.pop();
+  clockIn(id);
+  clearInterval(running.clock);
   live.delete(id);
   forgetNeeds(id);
   // 做的过程中，这个任务可能已经随头脑风暴一起删掉。
-  if (!getJob(id)) return void await removeCopy(id);
-  const done = { ...job, status: error || abort.signal.aborted || last.question ? "stopped" : "ready", error } satisfies Job;
+  if (!getJob(id)) {
+    if (running.wide) void tidyKeep(job.folder);
+    return void await removeCopy(id);
+  }
+  const done = { ...job, status: error || halted() || last.question || last.wants !== undefined ? "stopped" : "ready", error } satisfies Job;
   saveJob(done);
-  if (running.words) return continueJob(done, running.words);
+  if (running.wide) void tidyKeep(job.folder);
+  if (running.words) return continueJob(done, running.words.text, { images: running.words.images });
+  if (running.shut && halted() && !error) return continueJob(done, "", { shut: true });
+  if (goOn && !error && !halted()) return continueJob(done, "", { install: "now", spent: running.spent });
   changed(job.board_id);
-  if (error || !abort.signal.aborted) tellShell({ type: "notify", board: job.board_id, ...noticeOf(done) });
+  if (error !== "interrupted" && (error || !halted())) tellShell({ type: "notify", board: job.board_id, job: id, ...noticeOf(done) });
 }
 
 /** 做完、停下来问、没做成时，发给用户的系统通知（desktop/main.js）。用户自己停下的不发。 */
 export function noticeOf(job: Job): { title: string; body: string } {
   const question = questionOf(job);
   if (question) return { title: `有件事要问你：${job.title}`, body: question.text };
-  if (job.status === "ready") return { title: `做完了：${job.title}`, body: "到“进展”里看看，满意再采用。" };
-  return { title: `停下了：${job.title}`, body: "没有做完，到“进展”里看看原因。" };
+  if (wantsOf(job) !== undefined) return { title: `要你点个头：${job.title}`, body: "它要先装依赖，才能接着做。" };
+  if (job.status === "ready") return { title: `做完了：${job.title}`, body: "点开看看，满意再采用。" };
+  return { title: `停下了：${job.title}`, body: "没有做完，点开看看原因。" };
 }
 
-function start(id: string, boardId: string): void {
-  live.set(id, { abort: new AbortController(), steps: [] });
+/** 把上次记到现在的这一段算进这件事用的时间，做过的步骤和说过的话也存下来。只有正在做的时候才记，所以停着等用户的时间不算。 */
+function clockIn(id: string): void {
+  const running = live.get(id);
+  if (!running) return;
+  const now = Math.round(performance.now());
+  addJobTime(id, now - running.since);
+  running.since = now;
+  // 做的过程中，这件事可能已经随头脑风暴一起删掉。
+  if (running.steps.length && getJob(id)) saveJobLog(id, running.turn, running.steps);
+}
+
+function start(id: string, boardId: string, spent: Spent = { limits: 0, installs: 0 }): void {
+  // 做的过程中隔一会儿记一次，app 意外退出也只少算最后几秒。
+  const clock = setInterval(() => clockIn(id), 5000);
+  live.set(id, { abort: new AbortController(), turn: getJob(id)!.turns.length - 1, steps: [], spent, since: Math.round(performance.now()), clock });
   changed(boardId);
   perform(id).catch(console.error);
 }
@@ -276,24 +591,31 @@ function checkRoom(): void {
   if (live.size >= MAX_RUNNING) throw new ProviderError("job_running");
 }
 
-/** 派一个 AI 从项目现在的样子开始，做一件新的事。 */
-function send(boardId: string, task: Pick<Job, "idea_id" | "title" | "note">, { id: model, effort }: Chosen, request: string): string {
+/** Gemini 动手时看不了图，带着图的话不能交给它。 */
+function checkImages(images: Buffer[], model: string): void {
+  if (images.length && providerOf(model) === "gemini") throw new ProviderError("job_image");
+}
+
+/** 派一个 AI 从项目现在的样子开始，做一件新的事。agreed 是用户说好了，要用依赖就直接装。 */
+function send(boardId: string, task: Pick<Job, "idea_id" | "title" | "note">, { id: model, effort }: Chosen, request: string, agreed: boolean): string {
   const { folder } = getBoard(boardId)!;
   if (!folder) throw new ProviderError("no_folder");
   checkFolder(folder); // 选好之后，文件夹可能被移走了
   checkRoom();
-  return addJob({ ...task, board_id: boardId, model, effort, folder, turns: [{ request, summary: "" }] });
+  return addJob({ ...task, board_id: boardId, model, effort, folder, turns: [{ request, summary: "", model, ...(agreed && { install: "always" as const }) }] });
 }
 
-export function startJob(boardId: string, idea: Idea, worker: Chosen, request: string): void {
+/** 返回这件事的编号。 */
+export function startJob(boardId: string, idea: Idea, worker: Chosen, request: string, agreed: boolean): string {
   if (isIdeaTaken(idea.id)) throw new ProviderError("job_pending");
-  const id = send(boardId, { idea_id: idea.id, title: idea.text, note: idea.note }, worker, request);
+  const id = send(boardId, { idea_id: idea.id, title: idea.text, note: idea.note }, worker, request, agreed);
   setIdeaStatus(idea.id, "doing");
   start(id, boardId);
+  return id;
 }
 
 /** 用户点了头，派 AI 去处理一个问题。 */
-export function handleProblem(boardId: string, problem: Problem, worker: Chosen, request: string): void {
+export function handleProblem(boardId: string, problem: Problem, worker: Chosen, request: string, agreed: boolean): void {
   if (problem.status !== "open") throw new ProviderError("problem_changed");
   const { id, kind, title, detail, source } = problem;
   const reporter = problem.job_id === null ? undefined : getJob(problem.job_id);
@@ -301,11 +623,11 @@ export function handleProblem(boardId: string, problem: Problem, worker: Chosen,
   if (kind !== "found" && reporter && reporter.status !== "applied") {
     if (reporter.status === "running" || acting.has(reporter.id)) throw new ProviderError("problem_busy");
     const about = `处理你报告的这个问题：${title}${detail ? `。${detail}` : ""}`;
-    continueJob(reporter, request ? `${about}\n用户的回答：${request}` : about, () => setProblem(id, "doing", reporter.id));
+    continueJob(reporter, request ? `${about}\n用户的回答：${request}` : about, { before: () => setProblem(id, "doing", reporter.id) });
     return;
   }
   const note = `${detail}${detail ? "\n" : ""}（这是另一个 AI 做“${source}”时报告的问题。）`;
-  const jobId = send(boardId, { idea_id: null, title, note }, worker, request);
+  const jobId = send(boardId, { idea_id: null, title, note }, worker, request, agreed);
   setProblem(id, "doing", jobId);
   start(jobId, boardId);
 }
@@ -316,18 +638,34 @@ export function markProblem(problem: Problem, status: "open" | "dropped"): void 
   setProblem(problem.id, status, null);
 }
 
-/** 接着做：在原来的副本里，按新的要求继续。merge 是只处理和项目撞车的地方。 */
-function continueJob(job: Job, request: string, before = () => {}, merge = false): void {
+interface Next {
+  before?: () => void;
+  /** 只处理和项目撞车的地方。 */
+  merge?: boolean;
+  /** now 是先装好依赖再接着做，no 是用户不想装。 */
+  install?: "now" | "no";
+  /** 是用户关掉了“放开干活”，断网之后接着做。 */
+  shut?: boolean;
+  /** 是自动接着做的，用掉的次数接着算。 */
+  spent?: Spent;
+  images?: Buffer[];
+}
+
+/** 接着做：在原来的副本里，按新的要求继续。 */
+function continueJob(job: Job, request: string, { before = () => {}, merge = false, install, shut, spent, images = [] }: Next = {}): void {
   checkRoom();
   if (isInstalling(job.id)) throw new ProviderError("deps_busy");
   const last = job.turns.at(-1)!;
   // 上次没做完就停下的，保留那次的要求；撞车还没处理完的，接着处理。
   const clashes = merge ? [] : last.summary ? undefined : last.merge;
-  const turns = [...job.turns, { request, summary: "", ...(clashes && { merge: clashes }) }];
+  // 点过头、还没装完就停下的，这次接着装，不用再问。
+  const agreed = install ?? (last.summary || last.question || last.wants !== undefined ? undefined : last.install);
+  const turns = [...job.turns, { request, summary: "", model: job.model, ...(clashes && { merge: clashes }), ...(agreed && { install: agreed }), ...(shut && { shut }) }];
   saveJob({ ...job, status: "running", turns, error: null, overlap: [] });
+  addJobImages(job.id, turns.length - 1, images);
   setProgress(job, "doing");
   before();
-  start(job.id, job.board_id);
+  start(job.id, job.board_id, spent);
 }
 
 /** 一件事有了进展，它对应的点子和正在处理的问题跟着变。 */
@@ -344,6 +682,11 @@ function checkSame({ id, status }: Job): void {
   if (getJob(id)?.status !== status) throw new ProviderError("job_changed");
 }
 
+/** 项目的文件变了：开着的那一份就旧了。 */
+async function touch(folder: string): Promise<void> {
+  if (await projectTouched(folder)) projectChanged(folder);
+}
+
 async function apply(job: Job): Promise<void> {
   checkFolder(job.folder);
   try {
@@ -354,6 +697,8 @@ async function apply(job: Job): Promise<void> {
       setProgress(job, "done");
     });
     await forgetTryout(job.id);
+    await keepDeps(job.folder, jobDir(job.id));
+    await touch(job.folder);
   } catch (failure) {
     // 合不上：项目一个字都没动，把撞车的文件记下来，让用户决定怎么办。
     if (failure instanceof ConflictError && getJob(job.id)) saveJob({ ...job, overlap: failure.files });
@@ -370,6 +715,7 @@ async function undo(job: Job): Promise<void> {
     setProgress(job, "doing");
     await clearDone(jobDir(job.id));
   });
+  await touch(job.folder);
 }
 
 /** 装依赖时补了锁文件：算进这次的改动，采用时一起放进项目。没做完就停下的不用管，接着做完时会一起算。 */
@@ -381,8 +727,10 @@ async function addLock(id: string, path: string): Promise<Job | undefined> {
   return job;
 }
 
-/** 用户对任务的每一种操作。状态对不上时报错，例如连点了两次“采用”。agreed 是用户同意了先装依赖再预览。worker 是换一个 AI 接着做。 */
-export async function actOnJob(job: Job, action: string, request: string, { agreed = false, worker }: { agreed?: boolean; worker?: Chosen } = {}): Promise<void> {
+/** 用户对任务的每一种操作。状态对不上时报错，例如连点了两次“采用”。agreed 是用户同意了先装依赖，再预览或者接着做；false 是问了他、他不想装。worker 是换一个 AI 接着做。 */
+export async function actOnJob(
+  job: Job, action: string, request: string, { agreed, worker, images = [] }: { agreed?: boolean; worker?: Chosen; images?: Buffer[] } = {},
+): Promise<void> {
   const allowed: Record<string, Job["status"][]> = {
     continue: ["ready", "stopped"], stop: ["running"], say: ["running"], apply: ["ready"], merge: ["ready"], undo: ["applied"], discard: ["ready", "stopped"],
     dismiss: ["applied"], reveal: ["ready", "stopped", "applied"], install: ["ready", "stopped"], preview: ["ready"], close: ["ready", "stopped"],
@@ -391,24 +739,35 @@ export async function actOnJob(job: Job, action: string, request: string, { agre
   // 副本被手动删掉后，没有东西可以采用，也没有东西可以恢复。
   const missing = !existsSync(join(jobDir(job.id), "result")) || (action === "undo" && !canUndo(jobDir(job.id)));
   if (["apply", "merge", "undo", "reveal", "install", "preview"].includes(action) && missing) throw new ProviderError("job_missing");
-  if (action === "stop") return live.get(job.id)?.abort.abort();
+  if (action === "stop") {
+    const running = live.get(job.id);
+    if (running) running.shut = false; // 刚关了“放开干活”、又点了停止的，就真的停下
+    return running?.abort.abort();
+  }
+  checkImages(images, worker?.id ?? job.model);
   if (action === "say") {
     const running = live.get(job.id);
-    if (!running || !request) throw new ProviderError("job_changed");
-    running.words = [running.words, request].filter(Boolean).join("\n");
-    return running.abort.abort();
+    if (!running || !(request || images.length)) throw new ProviderError("job_changed");
+    const { text = "", images: before = [] } = running.words ?? {};
+    running.words = { text: [text, request].filter(Boolean).join("\n"), images: [...before, ...images] };
+    running.abort.abort();
+    return changed(job.board_id); // 它停下来要一会儿，先让用户看到这句话收到了
   }
   if (action === "continue" || action === "merge") {
     const next = worker ? { ...job, model: worker.id, effort: worker.effort } : job;
-    return continueJob(next, request, () => {
-      // 换了一家，原来那段对话就接不上了，把之前的要求和总结重新交代一遍。
-      if (providerOf(next.model) === providerOf(job.model)) return;
-      for (const { forget } of Object.values(hands)) forget(jobDir(job.id));
-    }, action === "merge");
+    return continueJob(next, request, {
+      before: () => {
+        // 换了一家，原来那段对话就接不上了，把之前的要求和总结重新交代一遍。
+        if (providerOf(next.model) === providerOf(job.model)) return;
+        for (const { forget } of Object.values(hands)) forget(jobDir(job.id));
+      },
+      merge: action === "merge", images, ...(agreed !== undefined && { install: agreed ? "now" as const : "no" as const }),
+    });
   }
   if (action === "install" || action === "preview") {
-    return beginTryout(job, { install: action === "install" || agreed, preview: action === "preview" }, {
-      changed: () => changed(job.board_id), locked: (path) => addLock(job.id, path),
+    return beginTryout(spotOf(job), { install: action === "install" || agreed === true, preview: action === "preview" }, {
+      changed: () => changed(job.board_id),
+      locked: async (path) => { const now = await addLock(job.id, path); return now && spotOf(now); },
     });
   }
   acting.add(job.id);
@@ -454,6 +813,7 @@ export async function goBack(boardId: string, versionId: string, preview: boolea
   ids.forEach(deleteJob);
   await Promise.all(ids.map(removeCopy));
   changed(boardId);
+  await touch(version.folder);
   return [];
 }
 
@@ -468,20 +828,31 @@ export function removeJobs(boardId: string): void {
 }
 
 export function stopJobs(): void {
-  for (const { abort } of live.values()) abort.abort();
+  // 接着程序就退出了，等不到它们收尾，时间和记录现在就存下。
+  for (const [id, { abort, words }] of live) {
+    clockIn(id);
+    abort.abort();
+    const job = words && getJob(id);
+    if (!job) continue;
+    // 刚插的话它还没看到，先留着，下次接着做时告诉它。
+    saveJob({ ...job, turns: [...job.turns, { request: words.text, summary: "", model: job.model }] });
+    addJobImages(id, job.turns.length, words.images);
+  }
 }
 
 /** app 启动成功后调用。不能更早：重复打开 app 时，前一个可能还在干活。 */
 export async function recoverJobs(): Promise<void> {
   markInterrupted();
   killLeftovers();
-  // 上次删到一半就退出的话，会留下没人要的副本；预览时意外断掉，会留下预览用的那一份。
+  // 上次删到一半就退出的话，会留下没人要的副本；预览、看网页时意外断掉，会留下它们用的那一份。
   const ids = new Set(listJobIds());
   for (const name of await readdir(jobsDir).catch(() => [])) {
     // “.old”是换副本时断掉留下的，它的对话已经跟着新的那份走了。
     if (!ids.has(name) && !name.endsWith(".old")) await removeSessions(jobDir(name));
-    await rm(join(jobsDir, name, ...(ids.has(name) ? ["show"] : [])), { recursive: true, force: true });
+    for (const rest of ids.has(name) ? ["show", "look"] : [""]) await rm(join(jobsDir, name, rest), { recursive: true, force: true });
   }
+  await cleanOpened();
+  await cleanKeeps(new Set(listWide()));
   if (!ids.size) await clearCache();
   void cleanCopies(); // 放在最后：没人要的副本删掉了，它的对话才能删
 }

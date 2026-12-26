@@ -48,7 +48,7 @@ const one = await send(`脚本:run("/bin/zsh -c '# 看看 a 文件\\ncat a.txt'"
 ok(one.status === "ready" && one.turns[0].summary === "改好了。\n\n1. 打开 a.txt" && one.model === GPT && one.effort === "high", "做完，只留最后的总结", one);
 ok(one.changes.map(({ path }) => path).join() === "a.txt" && readFileSync(join(folder, "a.txt"), "utf8") === "一\n", "只改了副本", one.changes);
 const steps = watching.all.filter(({ type, id }) => type === "step" && id === one.id).at(-1).steps;
-ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"run","detail":"ls -la"},{"kind":"run","detail":"查看首页合计文字、更新页面文字"},{"kind":"run","detail":"运行测试"},{"kind":"edit","detail":"a.txt、b.txt"}]', "进度写得明白", steps);
+ok(JSON.stringify(steps) === '[{"kind":"run","detail":"看看 a 文件"},{"kind":"run","detail":"ls -la"},{"kind":"run","detail":"查看首页合计文字、更新页面文字"},{"kind":"run","detail":"运行测试"},{"kind":"edit","detail":"a.txt、b.txt"},{"kind":"say","detail":"中途说一句"},{"kind":"say","detail":"改好了。\\n\\n1. 打开 a.txt"}]', "进度写得明白，中途说的话也在", steps);
 const first = calls()[0];
 ok(after(first, "-m") === GPT && after(first, "--effort") === "high" && ["--strict-config", "--json", "--ignore-rules"].every((flag) => first.args.includes(flag)), "型号和强度", first.args);
 ok(first.input.task === one.title && first.input.project === "T" && first.config.includes("你替用户动手做事") && first.config.includes("第一行写一个 # 号"), "交代的话", first.input);
@@ -65,17 +65,19 @@ await settle(one.id, 3);
 ok(JSON.stringify(calls().at(-1).input) === '{"request":"甲","answering":"要哪种？"}' && find(one.id).status === "ready", "回答后接着做", calls().at(-1).input);
 
 // 插话
-await act(one.id, "continue", { text: `脚本:w(own+"/进行中","");await sleep(60000)` });
+await act(one.id, "continue", { text: `脚本:run("ls");w(own+"/进行中","");await sleep(60000)` });
 for (let i = 0; i < 200 && !existsSync(join(own, "home", "进行中")); i++) await new Promise((resolve) => setTimeout(resolve, 20));
-await act(one.id, "say", { text: "快一点" });
+const DOT = readFileSync(join(import.meta.dirname, "fakes", "dot.jpg"), "base64");
+await act(one.id, "say", { text: "快一点", images: [DOT] });
 await settle(one.id, 5);
 ok(calls().at(-1).input.interrupted && calls().at(-1).input.request === "快一点" && calls().at(-1).args.includes("resume"), "能插话", calls().at(-1).input);
+ok(calls().at(-1).pictures.join() === DOT && calls().at(-1).input.pictures.join() === "1", "插话时发的图一起给它看", calls().at(-1).input);
 
 // 对话找不到了、说明变了，都从头交代
 rmSync(join(own, "home", "sessions"), { recursive: true });
 await act(one.id, "continue", { text: "还有" });
 await settle(one.id, 6);
-ok(!calls().at(-1).args.includes("resume") && calls().at(-1).input.earlier.length === 5 && find(one.id).status === "ready", "对话找不到了，从头交代", calls().at(-1).input);
+ok(!calls().at(-1).args.includes("resume") && calls().at(-1).input.earlier.length === 5 && calls().at(-1).pictures.length === 1 && calls().at(-1).input.earlier[4].pictures.join() === "1" && find(one.id).status === "ready", "对话找不到了，从头交代，图也重新给", calls().at(-1).input);
 const thread = JSON.parse(readFileSync(join(own, "thread.json"), "utf8"));
 writeFileSync(join(own, "thread.json"), JSON.stringify({ ...thread, system: "旧的说明" }));
 await act(one.id, "continue", { text: "再来" });
@@ -108,7 +110,7 @@ for (const [code, message] of Object.entries(messages).filter(([code]) => code !
 ok(Object.entries(seen).every(([code, got]) => code === got), "每种错都认得", seen);
 await act(two.id, "continue", { text: `脚本:for(let i=0;i<200;i++)run("ls");await sleep(3000)` });
 await settle(two.id, ++turn);
-ok(find(two.id).error === "job_too_long", "做太多步就停下", find(two.id).error);
+ok(find(two.id).status === "ready" && find(two.id).turns.length === turn && calls().at(-1).args.includes("resume") && calls().at(-1).input.interrupted === true, "做太多步就先停下，自动接着原来那段对话做完", [find(two.id).error, calls().at(-1).input]);
 
 // ---------- 额度用完，换一个 AI 接着做 ----------
 const claude = () => app.calls().filter(({ args }) => args.includes("--permission-mode"));

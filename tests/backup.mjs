@@ -38,7 +38,7 @@ const { conversations } = await app.get("/api/state");
 await say("要留下来的话");
 await app.post(`/api/conversations/${conversations[0].id}/delete`);
 ok(!has("今天已经备份过之后说的话"), "删掉对话，旧备份马上不留", list());
-ok(await until(() => list().length === 1) && has("要留下来的话"), "接着存一份删除之后的", list());
+ok(await until(() => list().join() === `${day}.db`) && has("要留下来的话"), "接着存一份删除之后的", list()); // 写到一半的 .partial 不算
 ok(!has("今天已经备份过之后说的话"), "新的备份里也没有删掉的话");
 const { id } = await app.json("/api/boards", { topic: "要删掉的项目" });
 rmSync(join(dir, `${day}.db`));
