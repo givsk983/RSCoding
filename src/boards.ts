@@ -10,8 +10,9 @@ import { closeProject, openedState } from "./opened.ts";
 import { type Chosen, extractors, models, type Provider, reader } from "./models.ts";
 import { lookAt } from "./overview.ts";
 import { problemLine } from "./problems.ts";
-import { ask, availability } from "./providers/index.ts";
+import { ask } from "./providers/index.ts";
 import { ProviderError } from "./providers/types.ts";
+import { availability } from "./usage.ts";
 import { forgetProject } from "./versions.ts";
 
 /** 发言时最多带上最近这么多字的讨论。更早的不重发，省额度，要点都已经记在点子里。 */
@@ -37,7 +38,7 @@ const WORKER = "动手的 AI";
 const SUMMARY = "summary";
 const SUMMARIZER = "总结";
 
-const statusGuide = "status 的意思：idea 还只是想法，todo 用户决定要做，doing 正在做，done 做完了，dropped 用户决定不做";
+const statusGuide = "status 的意思：idea 用户还没定，todo 用户决定要做，later 用户想做、但先放着以后再做（wait 是原因：calm 不急，quota 额度不够），doing 正在做，done 做完了，dropped 用户决定不做";
 
 const speakerPrompt = (name: string, others: string[], angle: string) => `你正在参加一场头脑风暴。桌上有用户${others.length ? `，还有 ${others.join("、")}` : ""}。你是 ${name}。今天是 ${new Date().toLocaleDateString("zh-CN", { dateStyle: "long" })}。
 目的是帮用户把一个项目或功能想得更开，找出还没做到、还没想到的功能和方向。
@@ -57,10 +58,10 @@ const speakerPrompt = (name: string, others: string[], angle: string) => `你正
 怎么说：
 - 用户最后说的话里有问题或要求，先回应它，角度放在其次。
 - 接着别人的话往前推：补充、组合或反驳都行，说清楚你在接谁的哪个点子。
-- 至少拿出一个桌上还没有的具体点子，不重复 ideas、background 和 project 里已经有的，也不要再提 dropped 的。
+- 至少拿出一个桌上还没有的具体点子，不重复 ideas、background 和 project 里已经有的，也不要再提 dropped 的。later 的不是被否定，只是先放着，不要催用户做；真有新的理由值得提前，才说一句。
 - 有 project 时，点子要接得上它现在的样子：说清楚是在哪个已有功能上往前走，还是补哪个缺口。不要大段复述它。它写明的原则是用户定下的，点子不要违背；觉得某条原则该改，就直说理由，由用户决定。
 - 说具体：它长什么样，在什么时候用上，为什么值得做。不说“提升体验”“更加智能”这种空话。
-- ideas 里有说得不准、重复、过时或放错位置的，直接指出该怎么改。用户已经定下的（todo、doing、done），说清楚为什么该改，由用户决定。
+- ideas 里有说得不准、重复、过时或放错位置的，直接指出该怎么改。用户已经定下的（todo、later、doing、done），说清楚为什么该改，由用户决定。
 - 有还没处理的问题时，可以接着说它该怎么解决、要不要现在处理。要不要派 AI 去处理，由用户决定。
 - 不同意就直说理由。不客套，不夸奖，不复述也不总结别人说过的。
 - 最多 250 字，把一两个点子讲透就停。可以用 Markdown，但不写标题，开头不写自己的名字。
@@ -97,9 +98,9 @@ new_ideas 每条的字段：
 - note：一两句话说清楚它是什么、为什么值得做，不超过 80 个字。方向可以留空。
 - n：来自哪条发言。
 
-decisions：只记录用户本人在发言里明确拍板的，例如“这个先做”“那个不要了”。
+decisions：只记录用户本人在发言里明确拍板的，例如“这个先做”“那个不要了”“这个以后再说”。
 - id：ideas 里已有的编号，或上面刚写的临时编号。
-- status：todo、doing、done 或 dropped。
+- status：todo、later、doing、done 或 dropped。说先放着、以后再说、等有额度再做的，是 later，不是 dropped。
 - n：用户说这句话的那条发言。
 AI 的建议不算拍板。拿不准就不要写。
 
@@ -211,8 +212,8 @@ export function removeBoard(id: string): void {
 /** 给模型看的点子：用短编号代替数据库里的长编号。locked 是不能更正的。 */
 function outline(ideas: Idea[], locked = new Set<string>()) {
   const short = new Map(ideas.map(({ id }, i) => [id, `k${i + 1}`]));
-  return ideas.map(({ id, parent_id, text, note, status }) => ({
-    id: short.get(id), parent: parent_id && short.get(parent_id), text, ...(note && { note }), status, ...(locked.has(id) && { locked: true }),
+  return ideas.map(({ id, parent_id, text, note, status, wait }) => ({
+    id: short.get(id), parent: parent_id && short.get(parent_id), text, ...(note && { note }), status, ...(wait && { wait }), ...(locked.has(id) && { locked: true }),
   }));
 }
 
@@ -369,6 +370,7 @@ function saveOutput(id: string, output: string, messages: BoardMessage[], ideas:
         parent_id: parent && alive.has(parent) ? parent : null,
         text,
         note: clip(item.note, MAX_NOTE),
+        seen: 0,
         message_id: messages[item.n - 1]?.id ?? null,
       });
       alive.add(newId);

@@ -2,6 +2,7 @@
 import { ask } from "/dialog.js";
 import { el } from "/dom.js";
 import t from "/strings.zh.js";
+import { isOut, makerLabel, refreshUsage, showsUsage } from "/usage.js";
 
 /** 每个型号上次选的强度。聊天、讨论、动手各记各的，place 就是在哪里用。 */
 const keyOf = (place) => `jianshi.efforts.${place}`;
@@ -26,14 +27,26 @@ export function modelPicker({ models, place, id, onChange = () => {}, taken = ()
   model.setAttribute("aria-label", t.modelLabel);
   effort.setAttribute("aria-label", t.effortLabel);
   effort.title = t.effortHint;
-  for (const [provider, name] of Object.entries(t.makers)) {
+  const groups = [];
+  for (const provider of Object.keys(t.makers)) {
     const own = models.filter((one) => one.provider === provider);
     if (!own.length) continue;
     const group = el("optgroup");
-    group.label = name;
-    group.append(...own.map(({ id, name: label }) => new Option(label, id)));
+    group.append(...own.map(({ id, name }) => new Option(name, id)));
     model.append(group);
+    groups.push({ provider, group, own });
   }
+  // 单子开着的时候改字会闪，等关了再写。
+  const write = () => {
+    if (model.matches(":open")) return;
+    for (const { provider, group, own } of groups) {
+      group.label = makerLabel(provider);
+      own.forEach((one, i) => { group.children[i].text = isOut(one) ? `${one.name} · ${t.usage.out}` : one.name; });
+    }
+  };
+  showsUsage(model, write);
+  model.addEventListener("focus", () => refreshUsage());
+  model.addEventListener("blur", write);
   const refresh = () => {
     const used = taken();
     for (const option of model.options) option.disabled = option.value !== current.id && used.includes(option.value);
@@ -51,6 +64,7 @@ export function modelPicker({ models, place, id, onChange = () => {}, taken = ()
     effort.value = current.effort;
   };
   model.addEventListener("change", async () => {
+    write();
     const { extra, name } = models.find((one) => one.id === model.value);
     const chosen = model.value;
     model.value = current.id; // 等用户同意了再换

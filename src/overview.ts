@@ -8,6 +8,7 @@ import { reader } from "./models.ts";
 import { looksDir } from "./paths.ts";
 import { type Step, workWithClaude } from "./providers/claude.ts";
 import { ProviderError } from "./providers/types.ts";
+import { counted } from "./usage.ts";
 import { compare, EMPTY_TREE, snapshotToShow, unpackAll } from "./versions.ts";
 import { checkFolder } from "./workspace.ts";
 
@@ -58,7 +59,7 @@ export async function lookAt(
     const changed = old && (await compare(folder, old.tree, tree)).map(({ path, kind }) => ({ path, kind }));
     await unpackAll(folder, tree, join(dir, "work"));
     if (signal.aborted) return "";
-    const text = await workWithClaude({
+    const text = await counted(reader.provider, signal, workWithClaude({
       mode: "look",
       model: reader.id,
       effort: reader.effort,
@@ -70,7 +71,7 @@ export async function lookAt(
       cwd: join(dir, "work"),
       signal,
       onStep,
-    });
+    }));
     if (signal.aborted) return "";
     if (!text) throw new ProviderError("empty");
     const overview = [...text].slice(0, MAX_OVERVIEW).join("");

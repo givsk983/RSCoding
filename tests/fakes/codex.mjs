@@ -4,6 +4,21 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
+// 只问还剩多少额度：一行一个问题，标准输入关了才退出
+if (process.argv[2] === "app-server") {
+  const { createInterface } = await import("node:readline");
+  const { answerUsage } = await import("./usage.mjs");
+  let answer;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method } = JSON.parse(line);
+    if (!id) continue;
+    answer ??= await answerUsage("chatgpt");
+    const result = { initialize: {}, "account/read": { account: answer.account }, "account/rateLimits/read": { rateLimits: answer.rateLimits } }[method];
+    console.log(JSON.stringify({ id, result }));
+  }
+  process.exit(0);
+}
+
 const beside = join(import.meta.dirname, "..", "codex-mode");
 const args = process.argv.slice(2);
 // 用户发的图：和真的一样，用 -i 一张一张给，是相对的位置

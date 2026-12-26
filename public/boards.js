@@ -6,11 +6,13 @@ import { ask, errorText, field, openDialog, openForm, textInput } from "/dialog.
 import { api, button, el, postJson, readEvents, shortTime } from "/dom.js";
 import { chooseFolder, jobButton, onlineNames, renderJobs, renderVersions, stateOf, updateSteps } from "/jobs.js";
 import { renderMarkdown } from "/markdown.js";
+import { isTask, kidsOf, renderMap as drawMap } from "/map.js";
 import { effortFor, modelPicker } from "/models.js";
 import { closeMenu } from "/pick.js";
 import { settingRow, showGeminiHelp } from "/settings.js";
 import t from "/strings.zh.js";
 import { renderOpened } from "/tryout.js";
+import { showsUsage, warningOf } from "/usage.js";
 
 const s = t.boards;
 const page = document.getElementById("board");
@@ -33,7 +35,6 @@ let expected;       // 刚派出去、后台的消息还没到的那件，到了
 const modelName = (id) => app.models().find((model) => model.id === id)?.name ?? id;
 const codeText = (code) => errorText(new Error(code));
 const busy = () => sending || Boolean(data?.run);
-const kids = (parentId) => data.ideas.filter((idea) => idea.parent_id === parentId);
 
 export function closeBoard() {
   view++;
@@ -357,12 +358,9 @@ function showNew() {
       const { id } = await postJson("/api/boards", { topic: topic.value, background: background.value });
       await app.refresh();
       await app.open(id);
-      if (pickCheck.checked) {
-        // 没选成、或者选的时候已经去了别的页面，就先不开始。
-        await quickChange("folder", {});
-        if (boardId !== id || !data?.board?.folder) return;
-      }
-      await round("");
+      if (pickCheck.checked) await quickChange("folder", {});
+      // 只建好，不替用户开始：他还没说想聊什么，AI 先说只会各说各的，还费额度。
+      if (boardId === id && data?.board) ui.input.focus();
     } catch (failure) {
       error.textContent = errorText(failure);
       update();
@@ -408,14 +406,19 @@ function build() {
   const table = el("details", "table-side");
   const seated = el("summary");
   const showSeated = () => {
-    const names = chosenSeats().map(({ name, provider }) => el("span", `seated from-${provider}`, name));
+    const names = chosenSeats().map((model) => {
+      const node = el("span", `seated from-${model.provider}`, model.name);
+      node.append(...warningOf(model));
+      return node;
+    });
     const summary = willSummarize() ? [el("span", "seated-summary muted", s.summary.by(summarizer().name))] : [];
+    summary[0]?.append(...warningOf(summarizer()));
     seated.replaceChildren(el("span", "muted", s.seated), ...(names.length ? names : [el("span", "error", s.nobody)]), ...summary, el("span", "change", table.open ? s.seatsDone : s.changeSeats));
   };
   table.addEventListener("toggle", showSeated);
   table.append(seated, ...tablePicker(() => { showSeated(); note.textContent = seatNote(); renderProject(); renderSend(); }));
   table.open = !chosenSeats().length;
-  showSeated();
+  showsUsage(seated, showSeated);
 
   composer.append(table, input, row);
   composer.addEventListener("submit", (event) => {
@@ -446,7 +449,7 @@ function build() {
   body.append(talk, map, tasks, work, setup, benchPlace);
   ui = {
     title, tabs: Object.fromEntries([...tabs.children].map((node) => [node.dataset.tab, node])), crew, scroll, messages, notice, project, note,
-    input, send, map, tasks, opened, jobs, versions, versionsKey: "", setup, benchPlace, nodes: new Map(), seen: null, live: null,
+    input, send, map, tasks, opened, jobs, versions, versionsKey: "", setup, benchPlace, nodes: new Map(), known: null, live: null,
   };
   page.replaceChildren(head, body);
   showTab("talk");
@@ -574,6 +577,7 @@ const quickChange = (path, body) =>
 function render() {
   ui.title.textContent = data.board.topic;
   ui.title.title = data.board.topic;
+  ui.input.placeholder = data.messages.length ? s.inputPlaceholder : s.firstPlaceholder;
   renderMessages();
   renderNotice();
   renderProject();
@@ -582,7 +586,7 @@ function render() {
   renderWork();
   renderSetup();
   renderSend();
-  ui.seen = new Set(data.ideas.map(({ id }) => id));
+  ui.known = new Set(data.ideas.map(({ id }) => id));
 }
 
 function renderSend() {
@@ -708,34 +712,29 @@ function renderNotice() {
 
 // ---------- 思维导图 ----------
 
+/** 怎么画、怎么定在 map.js。这里给它内容，和点了以后去哪里。 */
 function renderMap() {
-  const root = el("div", "root", data.board.topic);
-  const tree = el("div", "tree");
-  const top = kids(null);
-  tree.append(root);
-  if (top.length) {
-    const children = el("div", "children");
-    children.append(...top.map(branch));
-    tree.append(children);
-  }
-  const add = button(s.addDirection, () => editIdea(null, null), "link");
-  ui.map.replaceChildren(...(top.length ? [] : [el("p", "muted blank", s.emptyMap)]), tree, add);
+  drawMap(ui.map, {
+    data, known: ui.known, context: context(),
+    act: (id, body) => change(`ideas/${id}`, body),
+    edit: (idea) => editIdea(idea),
+    add: (parentId) => editIdea(null, parentId),
+    discuss: ({ text }) => discuss(s.discussText(text)),
+    source: sourceOf,
+  });
 }
 
-function branch(idea) {
-  const node = el("div", "branch");
-  const card = button(idea.text, () => editIdea(idea), `idea is-${idea.status}`);
-  if (idea.status !== "idea") card.append(el("span", "badge", s.statuses[idea.status]));
-  if (idea.note) card.title = idea.note;
-  if (ui.seen && !ui.seen.has(idea.id)) card.classList.add("fresh");
-  node.append(card);
-  const below = kids(idea.id);
-  if (below.length) {
-    const children = el("div", "children");
-    children.append(...below.map(branch));
-    node.append(children);
-  }
-  return node;
+/** 这条点子来自哪句话。用户自己加的没有。 */
+function sourceOf(idea) {
+  const from = data.messages.find(({ id }) => id === idea.message_id);
+  return from && {
+    text: s.source(from.model ? modelName(from.model) : s.you),
+    provider: app.models().find(({ id }) => id === from.model)?.provider ?? "you",
+    go: () => {
+      showTab("talk");
+      point(ui.nodes.get(from.id));
+    },
+  };
 }
 
 // ---------- 待办 ----------
@@ -823,13 +822,10 @@ function renderProgress() {
   ui.versions.replaceChildren(...(versions.length ? renderVersions(context()) : []));
 }
 
-/** 最上层、下面还有点子的，只是个方向；除非用户给它定了状态，才算一件事。 */
-const isTask = (idea) => Boolean(idea.parent_id) || idea.status !== "idea" || !kids(idea.id).length;
-
 function renderTasks() {
   const opened = new Set([...ui.tasks.querySelectorAll("details[open]")].map((node) => node.dataset.status));
-  const items = data.ideas.filter(isTask);
-  const groups = ["doing", "todo", "idea", "done", "dropped"].flatMap((status) => {
+  const items = data.ideas.filter((idea) => isTask(idea, data.ideas));
+  const groups = ["doing", "todo", "idea", "later", "done", "dropped"].flatMap((status) => {
     const mine = items.filter((idea) => idea.status === status);
     if (!mine.length) return [];
     const rows = mine.map(taskRow);
@@ -849,6 +845,7 @@ function taskRow(idea) {
   text.append(button(idea.text, () => editIdea(idea)));
   const path = pathOf(idea);
   if (path) text.append(el("span", "muted", path));
+  if (idea.wait) text.append(el("span", "badge", s.waits[idea.wait]));
   if (idea.note) text.append(el("p", "muted", idea.note));
   const work = jobButton(idea, context());
   row.append(text, ...(work ? [work] : []), ...s.moves[idea.status].map(([status, label]) =>
@@ -874,6 +871,7 @@ function editIdea(idea, parentId) {
   text.required = true;
   const note = textInput(idea?.note ?? "", 1000, 5);
   const content = [field(s.ideaText, text), field(s.ideaNote, note)];
+  if (idea && !idea.seen) quickChange(`ideas/${idea.id}`, {}); // 点开了就算看过
   if (!idea) {
     openForm(s.newIdea, content, () => change("ideas", { text: text.value, note: note.value, parent: parentId }));
     return;
@@ -885,19 +883,13 @@ function editIdea(idea, parentId) {
   content.push(field(s.ideaStatus, status));
 
   const tools = el("div", "row tools");
-  const work = isTask(idea) && jobButton(idea, context(), true);
+  const work = isTask(idea, data.ideas) && jobButton(idea, context(), true);
   if (work) {
     work.className = ""; // 这个弹窗里，主要的按钮是“保存”
     tools.append(work);
   }
-  const source = data.messages.find(({ id }) => id === idea.message_id);
-  if (source) {
-    tools.append(button(s.source(source.model ? modelName(source.model) : s.you), () => {
-      dialog.close();
-      showTab("talk");
-      point(ui.nodes.get(source.id));
-    }, "link"));
-  }
+  const source = sourceOf(idea);
+  if (source) tools.append(button(source.text, () => { dialog.close(); source.go(); }, "link"));
   tools.append(
     button(s.discuss, () => {
       dialog.close();
@@ -905,7 +897,7 @@ function editIdea(idea, parentId) {
     }, "link"),
     button(s.addBelow, () => editIdea(null, idea.id), "link"),
     button(t.remove, async () => {
-      const count = (function below(id) { return kids(id).reduce((sum, child) => sum + 1 + below(child.id), 0); })(idea.id);
+      const count = (function below(id) { return kidsOf(data.ideas, id).reduce((sum, child) => sum + 1 + below(child.id), 0); })(idea.id);
       if (!await ask(s.removeIdea(count), t.remove)) return;
       dialog.close();
       quickChange(`ideas/${idea.id}/delete`, {});

@@ -10,7 +10,7 @@ const here = import.meta.dirname;
 const wanted = process.argv.slice(2);
 /** 要自己开隔离的。在渐识渐行的副本里跑时，外面已经有一层，macOS 不让再套，所以跑不了。 */
 const BOXES = ["codex", "gemini-work", "codex-limits", "gemini-limits", "claude-limits", "claude-own", "claude-own-asks", "isolation", "install", "lock", "furnish", "preview", "preview-errors", "opened", "opened-deps",
-  "look", "look-ends", "look-stops", "look-limits", "bench", "bench-page", "main-page", "gate", "wide", "wide-page", "own-page", "online"];
+  "look", "look-ends", "look-stops", "look-limits", "bench", "bench-page", "main-page", "map-page", "usage-page", "gate", "wide", "wide-page", "own-page", "online"];
 const all = readdirSync(here).filter((name) => name.endsWith(".mjs") && !["lib.mjs", "run.mjs"].includes(name))
   .map((name) => name.slice(0, -4)).filter((name) => !wanted.length || wanted.includes(name));
 const skipped = boxed ? all.filter((name) => BOXES.includes(name)) : [];

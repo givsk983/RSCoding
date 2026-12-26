@@ -9,7 +9,7 @@ import {
 import { cluesState, deleteClue, extractNow, setExtractor, startAutoExtraction, stopExtraction } from "./clues.ts";
 import {
   addBoardMessage, addIdea, addImage, addMessage, createBoard, createConversation, deleteConversation, deleteIdea, deleteOverview, folderInUse,
-  getBoard, getConversation, getImage, getJob, getJobImage, type IdeaStatus, ideaStatuses, listConversations, listIdeas, listImages, listMessages,
+  getBoard, getConversation, getImage, getJob, getJobImage, type IdeaStatus, ideaStatuses, type IdeaWait, ideaWaits, listConversations, listIdeas, listImages, listMessages,
   listProblems, setBoardFolder, setBoardLook, startBackups, updateBoard, updateIdea,
 } from "./db.ts";
 import { undoEdit } from "./corrections.ts";
@@ -21,11 +21,12 @@ import { choose, type Chosen, extractors, MAX_SEATS, models, systemPrompt } from
 import { closeProject, dropCopy } from "./opened.ts";
 import { cleanLooks } from "./overview.ts";
 import { dataDir, publicDir } from "./paths.ts";
-import { availability, chat } from "./providers/index.ts";
+import { chat } from "./providers/index.ts";
 import { type ChatMessage, ProviderError } from "./providers/types.ts";
 import { closePorts } from "./sandbox.ts";
 import { inApp, onQuit, tellShell } from "./shell.ts";
 import { endTryouts } from "./tryout.ts";
+import { availability, checkUsage, forgetUsage, stopUsage, usageState } from "./usage.ts";
 import { finishChanges } from "./versions.ts";
 import { checkFolder, ConflictError, pickFolder, reveal } from "./workspace.ts";
 
@@ -361,18 +362,20 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, path: str
     } else if (ideaId && !ideaAction) {
       const old = ideas.find((idea) => idea.id === ideaId)!;
       const status: IdeaStatus = body.status ?? old.status;
-      if (!ideaStatuses.includes(status)) throw new HttpError(400, "bad_request");
+      const wait: IdeaWait = status === "later" ? body.wait ?? old.wait : ""; // 不再是“以后做”，原因也就不算了
+      if (!ideaStatuses.includes(status) || !ideaWaits.includes(wait)) throw new HttpError(400, "bad_request");
       updateIdea(id, {
         id: ideaId,
         text: readText(body.text ?? old.text, MAX_TEXT),
         note: readText(body.note ?? old.note, MAX_NOTE, false),
         status,
+        wait,
       });
     } else if (!ideaId) {
       const parent = body.parent ?? null;
       if (parent !== null && !ideas.some((idea) => idea.id === parent)) throw new HttpError(404, "idea_not_found");
       addIdea(id, {
-        parent_id: parent, text: readText(body.text, MAX_TEXT), note: readText(body.note, MAX_NOTE, false), message_id: null,
+        parent_id: parent, text: readText(body.text, MAX_TEXT), note: readText(body.note, MAX_NOTE, false), seen: 1, message_id: null,
       });
     } else {
       throw new HttpError(404, "not_found");
@@ -401,6 +404,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       maxRunning: MAX_RUNNING,
       claudeOwn: claudeOwn(),
       online: onlineState(),
+      usage: usageState(),
       chatgpt: chatgptStatus(),
       conversations: listConversations(),
       boards: boardItems(),
@@ -414,7 +418,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
   if (route === "POST /api/chatgpt/signout") {
     await signOut();
+    forgetUsage("chatgpt");
     return sendJson(res, 200, {});
+  }
+  // 等到有一家查到了就回答，checking 是还有没查完的，页面再来要一次。
+  if (route === "POST /api/usage") {
+    await checkUsage((await readJson(req)).now === true);
+    return sendJson(res, 200, usageState());
   }
   if (route === "POST /api/data/open") {
     await reveal(dataDir);
@@ -510,7 +520,10 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", ORIGIN);
     if (url.pathname === "/auth/callback") {
       const outcome = await finishSignIn(url.searchParams).then(
-        (ok) => (ok ? "ok" : "cancelled"),
+        (ok) => {
+          if (ok) forgetUsage("chatgpt"); // 可能换了账号
+          return ok ? "ok" : "cancelled";
+        },
         (error) => {
           console.error("ChatGPT 登录失败：", error instanceof Error ? error.message : error);
           return "failed";
@@ -588,6 +601,7 @@ async function quit(): Promise<void> {
   stopJobs();
   closePorts();
   stopExtraction();
+  stopUsage();
   process.exit(0);
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, quit);

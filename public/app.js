@@ -1,5 +1,6 @@
 import { closeBoard, leaveWork, redrawSeats, showBoard, showWork } from "/boards.js";
 import { showClues } from "/clues.js";
+import { usageCorner } from "/corner.js";
 import { ask, tell } from "/dialog.js";
 import { ago, api, box, button, el, fit, getJson, icon, isSendKey, readEvents, setIcon } from "/dom.js";
 import { base64Of, draftNodes, imageFiles, MAX_IMAGES, pastedImages, picture, prepareImage } from "/images.js";
@@ -9,6 +10,7 @@ import { closeMenu, menuRow, openMenuFrom } from "/pick.js";
 import { showSettings } from "/settings.js";
 import { redrawStart, showStart } from "/start.js";
 import t from "/strings.zh.js";
+import { refreshUsage, setUsage } from "/usage.js";
 
 const $ = (id) => document.getElementById(id);
 const MODEL_KEY = "jianshi.model";
@@ -447,6 +449,8 @@ async function removeConversation(id) {
 
 async function refreshState() {
   state = await getJson("/api/state");
+  setUsage(state.usage);
+  refreshUsage();
   renderSidebar();
   renderTitle();
   redrawStart();
@@ -556,6 +560,10 @@ $("composer").addEventListener("submit", (event) => {
 
 try {
   state = await getJson("/api/state");
+  setUsage(state.usage);
+  usageCorner($("usage"));
+  refreshUsage();
+  addEventListener("focus", () => refreshUsage());
   watchWork();
   picker = modelPicker({
     models: state.models, place: "chat", nodes: [$("model"), $("effort")], id: localStorage.getItem(MODEL_KEY),

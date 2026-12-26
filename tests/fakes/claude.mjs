@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 const args=process.argv.slice(2),own=args.includes("--permission-prompt-tool"),model=args[args.indexOf("--model")+1],sys=args[args.indexOf(own?"--append-system-prompt":"--system-prompt")+1];
 const fs=await import("node:fs");let raw="";
+// 只问还剩多少额度：没有要求、没有型号，收到的不是给模型的话。标准输入要等它答完才关（真的就是这样）
+if(!args.includes("--model")){
+ const {createInterface}=await import("node:readline"),{answerUsage}=await import("./usage.mjs");
+ for await(const line of createInterface({input:process.stdin})){
+  const m=JSON.parse(line);if(m.type!=="control_request"||m.request.subtype!=="get_usage")process.exit(2);
+  console.log(JSON.stringify({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:await answerUsage("claude")}}));
+ }
+ process.exit(0)}
 // 用自带的工具时（own），和真的一样：先打招呼，再收用户的话，标准输入一直开着，能中途问用户
 const waiting=new Map(),ready=own&&new Promise(resolve=>{import("node:readline").then(({createInterface})=>createInterface({input:process.stdin}).on("line",line=>{
  const m=JSON.parse(line);

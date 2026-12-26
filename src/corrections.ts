@@ -1,5 +1,5 @@
 // 讨论时更正已有的点子：改名字和说明、换位置、把两条并成一条。
-// 谁能改什么：还只是“想法”的，AI 的话就能改；用户定过状态的，只有用户自己的话能改；已经派给后面 AI 的，谁的话都不改。
+// 谁能改什么：还等着用户定的，AI 的话就能改；用户定过状态的，只有用户自己的话能改；已经派给后面 AI 的，谁的话都不改。
 // 每处更正都记下前后的样子，显示在那句话下面，用户能改回去。
 import {
   addIdeaEdit, type BoardMessage, type Idea, type IdeaEdit, type IdeaShape, ideaShape, listIdeaEdits, listIdeas, listJobs, markEditUndone,
@@ -40,12 +40,12 @@ export function correct(boardId: string, { id, text, note, parent, into, message
     const target = ideas.find((one) => one.id === into);
     if (!target || taken.has(into) || isInside(ideas, into, id)) return false;
     const moved = ideas.filter(({ parent_id }) => parent_id === id).map((child) => child.id);
-    // 用户定了要做的，并进一条还只是想法的，那一条就跟着变成要做，不能把用户的决定弄丢。
-    const raised = target.status === "idea" && (idea.status === "todo" || idea.status === "doing") ? idea.status : undefined;
+    // 用户定了要做、以后做的，并进一条还没定的，那一条就跟着变成一样的，不能把用户的决定弄丢。
+    const raised = target.status === "idea" && ["todo", "later", "doing"].includes(idea.status) ? idea.status : undefined;
     const after = { ...before, parent_id: null, merged_into: into };
     reshapeIdea(id, after);
     for (const child of moved) moveIdea(child, into);
-    if (raised) setIdeaStatus(into, raised);
+    if (raised) setIdeaStatus(into, raised, idea.wait);
     addIdeaEdit(boardId, { idea_id: id, message_id: message.id, before, after: { ...after, moved, raised } });
     return true;
   }

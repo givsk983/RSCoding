@@ -27,6 +27,12 @@ async function upgrade(file, port) {
   say(versionOf(db) === from, "旧数据放好了");
   const conversation = db.prepare("SELECT id FROM conversations").get().id;
   const job = from >= 4 ? db.prepare("SELECT id FROM jobs").get() : undefined;
+  // 版本 12 给点子换了一张新表：点子的先后、上下级、更正记录都不能丢。
+  const kept = from >= 3 ? db.prepare("SELECT id, parent_id, text, note, status, message_id, created_at FROM ideas ORDER BY rowid").all() : [];
+  if (from >= 8 && kept.length) {
+    db.prepare("INSERT INTO idea_edits (id, board_id, idea_id, message_id, before, after, created_at) SELECT 'e1', board_id, id, message_id, '{}', '{}', created_at FROM ideas WHERE message_id IS NOT NULL LIMIT 1").run();
+  }
+  const edits = from >= 8 ? db.prepare("SELECT COUNT(*) AS n FROM idea_edits").get().n : 0;
   db.close();
 
   const project = join(home, "p");
@@ -73,6 +79,13 @@ async function upgrade(file, port) {
 
   db = new DatabaseSync(join(dir, "jianshi.db"));
   say(versionOf(db) === latest, "到了最新版本", versionOf(db));
+  const now = db.prepare("SELECT id, parent_id, text, note, status, message_id, created_at FROM ideas ORDER BY rowid").all();
+  if (kept.length) {
+    const same = kept.every((idea, i) => JSON.stringify({ ...idea, status: "" }) === JSON.stringify({ ...now[i], status: "" })); // 上面采用、撤销过，状态会变
+    say(same && now.length === kept.length, "点子一条不少，先后和上下级都没变", [kept, now]);
+    say(!db.prepare("SELECT COUNT(*) AS n FROM ideas WHERE wait <> '' OR seen <> 1").get().n, "以前的点子不会都冒出绿点");
+  }
+  if (from >= 8) say(edits > 0 && db.prepare("SELECT COUNT(*) AS n FROM idea_edits").get().n === edits, "更正记录还在", edits);
   say(db.prepare("PRAGMA integrity_check").get().integrity_check === "ok" && !db.prepare("PRAGMA foreign_key_check").all().length, "数据库完整");
   db.close();
 

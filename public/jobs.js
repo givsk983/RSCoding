@@ -16,7 +16,7 @@ const errors = new Map();
 
 /**
  * “让 AI 做”的按钮。已经交给 AI、还没处理完的不能再交一次。
- * 待办里只有决定要做的才有；fresh 为 true 时，还只是想法的也能直接交出去。
+ * 待办里只有决定要做的才有；fresh 为 true 时，还没定的也能直接交出去。
  */
 export function jobButton(idea, context, fresh = false) {
   if (!["todo", "doing", ...(fresh ? ["idea"] : [])].includes(idea.status)) return undefined;

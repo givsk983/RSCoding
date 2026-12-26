@@ -30,7 +30,7 @@ const WAIT_MS = Number(process.env.T_WAIT ?? 20_000);
 function makeHome(home) {
   const bin = join(home, ".local", "bin");
   mkdirSync(bin, { recursive: true });
-  for (const name of ["claude.mjs", "codex.mjs", "agy.mjs", "open", "osascript"]) cpSync(join(fakes, name), join(bin, name));
+  for (const name of ["claude.mjs", "codex.mjs", "agy.mjs", "usage.mjs", "open", "osascript"]) cpSync(join(fakes, name), join(bin, name));
   for (const name of ["claude", "codex", "agy"]) {
     writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/${name}.mjs" "$@"\n`);
   }
@@ -83,16 +83,18 @@ export async function openPage(name) {
   });
   await ready;
   const run = (code) => ask("run", { code });
+  /** 等到页面里这句话成立，最多 8 秒；等不到就把当时的样子报出来。 */
+  const until = async (code) => {
+    for (let i = 0; i < 160; i++) {
+      if (await run(`return Boolean(${code})`)) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`等不到：${code}\n${await run("return document.body.innerText")}`);
+  };
   return {
-    run, inside: (code) => ask("run", { code, frame: true }, 1500), size: (width) => ask("size", { width }), load: (url) => ask("load", { url }), seen: () => ask("seen"),
-    /** 等到页面里这句话成立，最多 8 秒；等不到就把当时的样子报出来。 */
-    until: async (code) => {
-      for (let i = 0; i < 160; i++) {
-        if (await run(`return Boolean(${code})`)) return;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      throw new Error(`等不到：${code}\n${await run("return document.body.innerText")}`);
-    },
+    run, until, inside: (code) => ask("run", { code, frame: true }, 1500), load: (url) => ask("load", { url }), seen: () => ask("seen"),
+    /** 电脑忙的时候，窗口变了一会儿页面才知道，等它真的变了再接着做。 */
+    size: async (width) => { await ask("size", { width }); await until(`innerWidth===${width}`); },
     close: () => { p.kill(); return gone; },
   };
 }

@@ -24,12 +24,12 @@ import { type Answer, type Ask, type OwnRequest, workWithOwnClaude } from "./pro
 import { forgetSession, lastSession, newSession, removeSessions } from "./providers/claude-sessions.ts";
 import { type CodexRequest, findCodex, forgetThread, lastThread, workWithCodex } from "./providers/codex.ts";
 import { forgetGeminiThread, lastGeminiThread, workWithGemini } from "./providers/gemini-work.ts";
-import { availability } from "./providers/index.ts";
 import { ProviderError } from "./providers/types.ts";
 import { askGuide, installGuide, takeInstall, takeQuestion } from "./questions.ts";
 import { killLeftovers, type Wide } from "./sandbox.ts";
 import { tellShell } from "./shell.ts";
 import { beginTryout, endTryout, forgetNeeds, forgetTryout, installNow, isInstalled, isInstalling, spotOf, tryoutState } from "./tryout.ts";
+import { availability, counted } from "./usage.ts";
 import { changeProject, inTurn, previewRestore, restore } from "./versions.ts";
 import {
   addChange, applyChanges, canUndo, type Change, checkFolder, clearDone, collectChanges, ConflictError, copyProject, diffOf, freshen, isIntact, keepLocks, lineCounter, markChanges, moveIn,
@@ -606,7 +606,7 @@ async function work(job: Job, running: Live, trouble: string | undefined, onStep
     let mark = "";
     for (let first = true; ; first = false) {
       try {
-        return await hand.run({ ...common, input, images }, from);
+        return await counted(provider, abort.signal, hand.run({ ...common, input, images }, from));
       } catch (error) {
         if (!(error instanceof ProviderError)) throw error;
         // 刚才那段对话接不上了，和到了上限一样，停下来等用户。

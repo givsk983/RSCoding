@@ -3,8 +3,9 @@ import {
   aspects, deleteTrait, type FoundClue, getSetting, listEvidence, listTraits, listUnextracted, type Message, saveClues, setSetting, type Trait,
 } from "./db.ts";
 import { type Chosen, extractors } from "./models.ts";
-import { ask, availability } from "./providers/index.ts";
+import { ask } from "./providers/index.ts";
 import { ProviderError } from "./providers/types.ts";
+import { availability } from "./usage.ts";
 import { HIDDEN, redact } from "./redact.ts";
 
 const IDLE_MS = Number(process.env.JIANSHI_IDLE_MINUTES ?? 10) * 60_000;

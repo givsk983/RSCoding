@@ -39,8 +39,8 @@ export const escapeMentions = (json: string) => json.replaceAll("@", "\\u0040");
 interface CliRun {
   file: string;
   args: string[];
-  /** 发给程序的一条消息，会写成一行 JSON。 */
-  input: object;
+  /** 发给程序的一条消息，会写成一行 JSON。没有要说的就不传。 */
+  input?: object;
   signal: AbortSignal;
   /** 在哪个文件夹里启动，默认是一个空文件夹。 */
   cwd?: string;
@@ -116,7 +116,7 @@ export async function runCli(
   };
 
   try {
-    line.send(input);
+    if (input) line.send(input);
     if (!open) child.stdin.end();
     for await (const text of createInterface({ input: child.stdout })) {
       alive();

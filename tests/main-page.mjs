@@ -37,7 +37,7 @@ try {
   await page.load(`${app.O}/`);
   await until('document.querySelector("#start textarea")');
   ok(await text("#start h1") === "想做什么？" && await run('return document.activeElement.matches("#start textarea")'), "打开就能写");
-  ok((await texts("aside > .nav")).join() === "新的一件事,聊天,关于我,设置" && await has("新项目", "#lists"), "左边四个入口，和新项目", await texts("aside > .nav"));
+  ok((await texts("aside > .nav, #foot > .nav")).join() === "新的一件事,聊天,关于我,设置" && await has("新项目", "#lists"), "左边四个入口，和新项目", await texts("aside > .nav, #foot > .nav"));
   ok(await run('return document.querySelector("#start .send").disabled'), "什么都没写，发不出去");
   await type("把字改大");
   await key("Enter");
@@ -229,6 +229,30 @@ try {
   // 改动还在取的时候就离开，取完了不能再去找那件事。
   await run(`${row("用 GPT 做")}.click();while(!document.querySelector(".bench-messages .card"))await new Promise((r)=>setTimeout(r));document.querySelector("#new-board").click();await new Promise((r)=>setTimeout(r,500))`);
   ok(await shown(".new-board") && !(await page.seen()).errors.length, "刚打开一件事就去别的页面，不出错", (await page.seen()).errors);
+
+  // ---------- 新项目：等用户说了方向才开始聊 ----------
+  const asked = app.calls().length;
+  await type("菜谱", ".new-board input");
+  await click("建好", ".new-board");
+  await until('document.querySelector(".talk-composer textarea")?.checkVisibility()');
+  await until('document.activeElement.matches(".talk-composer textarea")');
+  await new Promise((resolve) => setTimeout(resolve, 500)); // 要是会自己开聊，这时候已经开了
+  const fresh = (await app.get("/api/state")).boards.find(({ topic }) => topic === "菜谱").id;
+  const quiet = await app.get(`/api/boards/${fresh}`);
+  ok(!quiet.run && !quiet.messages.length && app.calls().length === asked, "建好项目，AI 不会自己开聊", [quiet.run, quiet.messages]);
+  ok((await text(".talk-messages")).includes("等你开口") && await has("让他们先说", ".talk-composer"), "写着在等他开口，也能让 AI 先说", await text(".talk"));
+  await key("Enter");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  ok(!(await app.get(`/api/boards/${fresh}`)).run && app.calls().length === asked, "什么都没写就按回车，也不会开始");
+  await type("先聊怎么记配料", ".talk-composer textarea");
+  await key("Enter");
+  let talked;
+  for (let i = 0; i < 160 && !(talked?.messages.length > 1 && !talked.run); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    talked = await app.get(`/api/boards/${fresh}`);
+  }
+  ok(talked.messages[0].model === null && talked.messages[0].content === "先聊怎么记配料" && talked.messages[1]?.model, "说了方向才开始，第一句是用户的", talked.messages);
+  await app.post(`/api/boards/${fresh}/delete`);
 
   // ---------- 换宽度 ----------
   const everywhere = async (width) => {

@@ -86,6 +86,14 @@ const gone = idea("甲乙合一").id;
 s = await app.json(`${B}/ideas/${gone}/delete`);
 ok(!s.edits.some(({ before: { text } }) => text === "甲" || text === "乙"), "删掉留下的那条，并进来的也一起删");
 
+// 定了以后做的，并过去还是以后做，原因也在；改回去又是等用户定
+await add("丙");
+await add("丁");
+s = await app.json(`${B}/ideas/${idea("丙").id}`, { status: "later", wait: "quota" });
+await round(`{new_ideas:[],edits:[{id:k("丙"),text:"乱改",n:ai},{id:k("丙"),into:k("丁"),n:me}]}`, "丙和丁是一回事");
+ok(!idea("丙") && !idea("乱改") && idea("丁").status === "later" && idea("丁").wait === "quota", "定了以后做，并过去还是以后做，AI 也改不动", idea("丁"));
+ok(await undo(last()[0]) === null && idea("丁").status === "idea" && idea("丁").wait === "" && idea("丙").wait === "quota", "改回去，两条都和原来一样", s.ideas);
+
 // 已经交给后面 AI 的，不改
 const project = join(app.home, "p");
 mkdirSync(project);

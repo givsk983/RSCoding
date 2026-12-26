@@ -8,7 +8,7 @@ import type { Step } from "./providers/claude.ts";
 import type { Change, Clash } from "./workspace.ts";
 
 /** 数据库现在是第几版。下面每加一段升级，这里就加一，并在 tests/old/ 里补一份升级前的数据。 */
-const LATEST = 11;
+const LATEST = 12;
 
 const file = join(dataDir, "jianshi.db");
 const isNew = !existsSync(file);
@@ -275,6 +275,38 @@ if (version < 11) { // 放开干活：哪些项目打开了，和每件事连过
   `);
 }
 
+if (version < 12) { // 思维导图上能定“以后做”，也记着哪些点子用户还没看过
+  // 状态有哪几种写死在表里，只能换一张新表。先关掉外键，不然删旧表时，更正记录会跟着一起删掉。
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.exec(`
+    BEGIN;
+    CREATE TABLE ideas_new (
+      id TEXT PRIMARY KEY,
+      board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      parent_id TEXT REFERENCES ideas(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'idea' CHECK (status IN ('idea', 'todo', 'later', 'doing', 'done', 'dropped')),
+      wait TEXT NOT NULL DEFAULT '' CHECK (wait IN ('', 'calm', 'quota')),
+      seen INTEGER NOT NULL DEFAULT 1,
+      message_id TEXT REFERENCES board_messages(id) ON DELETE SET NULL,
+      merged_into TEXT REFERENCES ideas(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO ideas_new (rowid, id, board_id, parent_id, text, note, status, message_id, merged_into, created_at)
+      SELECT rowid, id, board_id, parent_id, text, note, status, message_id, merged_into, created_at FROM ideas ORDER BY rowid;
+    DROP TABLE ideas;
+    ALTER TABLE ideas_new RENAME TO ideas;
+    CREATE INDEX ideas_by_board ON ideas (board_id);
+    CREATE INDEX ideas_by_parent ON ideas (parent_id);
+    CREATE INDEX ideas_by_message ON ideas (message_id);
+    CREATE INDEX ideas_by_merged ON ideas (merged_into);
+    PRAGMA user_version = 12;
+    COMMIT;
+  `);
+  db.exec("PRAGMA foreign_keys = ON");
+}
+
 export interface Conversation {
   id: string;
   title: string;
@@ -536,9 +568,12 @@ export interface BoardMessage {
   created_at: string;
 }
 
-/** 只是想法、要做、在做、做完了、不做。 */
-export const ideaStatuses = ["idea", "todo", "doing", "done", "dropped"] as const;
+/** 等用户定、要做、以后做、在做、做完了、不做。 */
+export const ideaStatuses = ["idea", "todo", "later", "doing", "done", "dropped"] as const;
 export type IdeaStatus = (typeof ideaStatuses)[number];
+/** 为什么放到以后：没说、不急、等额度。 */
+export const ideaWaits = ["", "calm", "quota"] as const;
+export type IdeaWait = (typeof ideaWaits)[number];
 
 export interface Idea {
   id: string;
@@ -547,6 +582,10 @@ export interface Idea {
   text: string;
   note: string;
   status: IdeaStatus;
+  /** 只有 later 才有。 */
+  wait: IdeaWait;
+  /** 0 表示 AI 记下来之后，用户还没点开看过。 */
+  seen: number;
   /** 来自哪条发言；用户自己加的为 null。 */
   message_id: string | null;
 }
@@ -595,11 +634,11 @@ const boardStatements = {
   addMessage: db.prepare(`
     INSERT INTO board_messages (id, board_id, model, angle, content, complete, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
   markRecorded: db.prepare("UPDATE board_messages SET recorded = 1 WHERE id = ?"),
-  ideas: db.prepare("SELECT id, parent_id, text, note, status, message_id FROM ideas WHERE board_id = ? AND merged_into IS NULL ORDER BY rowid"),
+  ideas: db.prepare("SELECT id, parent_id, text, note, status, wait, seen, message_id FROM ideas WHERE board_id = ? AND merged_into IS NULL ORDER BY rowid"),
   addIdea: db.prepare(`
-    INSERT INTO ideas (id, board_id, parent_id, text, note, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
-  updateIdea: db.prepare("UPDATE ideas SET text = ?, note = ?, status = ? WHERE id = ? AND board_id = ?"),
-  setStatus: db.prepare("UPDATE ideas SET status = ? WHERE id = ?"),
+    INSERT INTO ideas (id, board_id, parent_id, text, note, seen, message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
+  updateIdea: db.prepare("UPDATE ideas SET text = ?, note = ?, status = ?, wait = ?, seen = 1 WHERE id = ? AND board_id = ?"),
+  setStatus: db.prepare("UPDATE ideas SET status = ?, wait = ?, seen = 1 WHERE id = ?"),
   deleteIdea: db.prepare("DELETE FROM ideas WHERE id = ? AND board_id = ?"),
 };
 
@@ -662,15 +701,16 @@ export function listIdeas(boardId: string): Idea[] {
   return boardStatements.ideas.all(boardId) as unknown as Idea[];
 }
 
-export function addIdea(boardId: string, idea: Pick<Idea, "parent_id" | "text" | "note" | "message_id">): string {
+export function addIdea(boardId: string, idea: Pick<Idea, "parent_id" | "text" | "note" | "seen" | "message_id">): string {
   const id = randomUUID();
-  const { parent_id, text, note, message_id } = idea;
-  boardStatements.addIdea.run(id, boardId, parent_id, text, note, message_id, new Date().toISOString());
+  const { parent_id, text, note, seen, message_id } = idea;
+  boardStatements.addIdea.run(id, boardId, parent_id, text, note, seen, message_id, new Date().toISOString());
   return id;
 }
 
-export function updateIdea(boardId: string, { id, text, note, status }: Pick<Idea, "id" | "text" | "note" | "status">): void {
-  boardStatements.updateIdea.run(text, note, status, id, boardId);
+/** 用户动过的，就算看过了。 */
+export function updateIdea(boardId: string, { id, text, note, status, wait }: Pick<Idea, "id" | "text" | "note" | "status" | "wait">): void {
+  boardStatements.updateIdea.run(text, note, status, wait, id, boardId);
 }
 
 // 讨论时的更正。并进别处的点子不删，只是藏起来（merged_into），这样才能改回去；那一条被删掉时，它跟着一起删。
@@ -712,8 +752,8 @@ export function deleteIdea(boardId: string, id: string): void {
   forget();
 }
 
-export function setIdeaStatus(id: string, status: IdeaStatus): void {
-  boardStatements.setStatus.run(status, id);
+export function setIdeaStatus(id: string, status: IdeaStatus, wait: IdeaWait = ""): void {
+  boardStatements.setStatus.run(status, wait, id);
 }
 
 export function markRecorded(messageId: string): void {

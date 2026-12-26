@@ -32,6 +32,7 @@ const ICONS = {
   stop: "M6 4.5h4A1.5 1.5 0 0 1 11.5 6v4a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 10V6A1.5 1.5 0 0 1 6 4.5z",
   clock: "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0M8 5v3.2l2.1 1.3",
   check: "m3.5 8.5 3 3 6-7",
+  close: "m4 4 8 8M12 4l-8 8",
 };
 
 export function icon(name) {

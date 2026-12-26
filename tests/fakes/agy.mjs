@@ -30,6 +30,7 @@ async function work(){
 }
 const file=id=>`${A}/conversations/${id}.json`,log=o=>fs.appendFileSync(H+"/calls.jsonl",JSON.stringify(o)+"\n");
 const mode=fs.existsSync(H+"/agy-mode")?fs.readFileSync(H+"/agy-mode","utf8").trim():"ok";
+if(args[0]==="usage"){const {answerUsage}=await import("./usage.mjs");console.log(JSON.stringify(await answerUsage("gemini")));process.exit(0)}
 if(args[0]==="conversations"){
  const id=args.at(-1);log({tool:"agy-clean",text:"",args,env:Object.keys(process.env)});
  if(mode==="busy"){console.error("Error: conversation is open in another session");process.exit(1)}

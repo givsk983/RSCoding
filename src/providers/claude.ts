@@ -8,8 +8,8 @@ import { openTools, SERVER, type Toolbox } from "./tools.ts";
 import { type ChatMessage, type ChatRequest, ProviderError } from "./types.ts";
 
 // 关掉记忆、设置、技能和外部连接。动手时要用渐识渐行自己的工具，而 --safe-mode 会连它一起关掉，所以换成 --restricted（见 workWithClaude）。
-const SAFE = "--safe-mode";
-const ISOLATED = [
+export const SAFE = "--safe-mode";
+export const ISOLATED = [
   "--setting-sources", "",
   "--strict-mcp-config",
   "--disable-slash-commands",
@@ -32,7 +32,7 @@ const habitsOf = (wide: boolean) => `用工具时：
 const MAX_REPLY = 30_000;
 
 /** 用完就算，不把对话存在电脑上。 */
-const NO_RECORD = ["--no-session-persistence"];
+export const NO_RECORD = ["--no-session-persistence"];
 
 export type Block =
   | { type: "text"; text: string }
