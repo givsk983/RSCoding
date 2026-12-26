@@ -35,9 +35,10 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 
 ### Isolation
 
-- AI-written code runs inside a macOS sandbox. It can only change its own copy, and it cannot read your other personal files, chat history or sign-ins.
-- There is no network access by default. Dependencies come from npm, and you are asked before they are installed unless you allowed it for that task.
-- A per-project switch, **放开干活** (Work freely), gives the AI access to public websites and the developer tools on your Mac. It is off by default, and the risks are explained before you turn it on.
+- AI-written code runs inside a macOS sandbox. It can only change its own copy, and it cannot read your other personal files or chat history.
+- Claude works with Claude Code's own tools and protections. Going online is checked by its automatic review first, and anything outside the copy stops and asks you. The review is done by an AI too and can be wrong. You can switch back to the stricter setup in Settings.
+- GPT and Gemini have no network access by default. Dependencies come from npm, and you are asked before they are installed unless you allowed it for that task.
+- A per-project switch, **放开干活** (Work freely), gives GPT and Gemini access to public websites and the developer tools on your Mac. It is off by default, and the risks are explained before you turn it on.
 
 ### One-to-one chat
 

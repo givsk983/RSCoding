@@ -12,6 +12,7 @@ const ORDER = ["asking", "running", "ready", "stopped"];
 function progress(job) {
   if (job.asking) return s.asking(job.asking.text);
   if (isWanting(job)) return s.wants;
+  if (job.pending) return job.pending.kind === "questions" ? s.asking(job.pending.questions[0]?.text ?? "") : s.permit;
   if (job.status === "running") {
     const step = doneSteps(job).at(-1);
     return step ? stepText(step) : t.jobs.preparing;

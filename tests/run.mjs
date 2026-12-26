@@ -9,8 +9,8 @@ import { boxed } from "./lib.mjs";
 const here = import.meta.dirname;
 const wanted = process.argv.slice(2);
 /** 要自己开隔离的。在渐识渐行的副本里跑时，外面已经有一层，macOS 不让再套，所以跑不了。 */
-const BOXES = ["codex", "gemini-work", "codex-limits", "gemini-limits", "claude-limits", "isolation", "install", "lock", "furnish", "preview", "preview-errors", "opened", "opened-deps",
-  "look", "look-ends", "look-stops", "look-limits", "bench", "bench-page", "gate", "wide", "wide-page"];
+const BOXES = ["codex", "gemini-work", "codex-limits", "gemini-limits", "claude-limits", "claude-own", "claude-own-asks", "isolation", "install", "lock", "furnish", "preview", "preview-errors", "opened", "opened-deps",
+  "look", "look-ends", "look-stops", "look-limits", "bench", "bench-page", "gate", "wide", "wide-page", "own-page"];
 const all = readdirSync(here).filter((name) => name.endsWith(".mjs") && !["lib.mjs", "run.mjs"].includes(name))
   .map((name) => name.slice(0, -4)).filter((name) => !wanted.length || wanted.includes(name));
 const skipped = boxed ? all.filter((name) => BOXES.includes(name)) : [];
@@ -18,7 +18,7 @@ const groups = all.filter((name) => !skipped.includes(name));
 if (skipped.length) console.log(`在副本里跑不了，没有检查这 ${skipped.length} 组：${skipped.join("、")}\n`);
 const dir = mkdtempSync(join(boxed ? process.env.TMPDIR : "/tmp", "jianshi-check-"));
 /** 要开真的程序或窗口、时间长的，先跑。 */
-const LONG = ["look-ends", "look-limits", "gemini-limits", "codex-limits", "preview-errors", "look", "claude-limits", "install"];
+const LONG = ["look-ends", "look-limits", "gemini-limits", "codex-limits", "preview-errors", "look", "claude-limits", "claude-own-asks", "claude-own", "install"];
 groups.sort((a, b) => (LONG.indexOf(b) >= 0) - (LONG.indexOf(a) >= 0) || LONG.indexOf(a) - LONG.indexOf(b));
 
 const run = (name) => new Promise((resolve) => {

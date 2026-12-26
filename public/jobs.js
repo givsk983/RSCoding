@@ -38,7 +38,7 @@ export function workerPicker(context, id = chosenWorker(context).model) {
   const note = el("p", "muted small");
   const explain = (chosen) => {
     const { provider } = context.workers.find((one) => one.id === chosen);
-    note.textContent = s.privacy(t.companies[provider], s.plans[provider], context.data.wide) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
+    note.textContent = s.privacy(t.companies[provider], s.plans[provider], context.data.wide, provider === "claude" && context.claudeOwn) + (provider === "gemini" ? s.geminiPrivacy : "") + (context.noGpt ? s.noGpt[context.noGpt] : "");
   };
   const picker = modelPicker({
     models: context.workers, place: "work", id,
@@ -51,13 +51,13 @@ export function workerPicker(context, id = chosenWorker(context).model) {
 }
 
 /** 派活时先说好：要用依赖就直接装。每次都要自己勾，不记住。开着“放开干活”时它自己会装，不用问。 */
-export function installSwitch({ data }) {
+export function installSwitch({ data, claudeOwn }) {
   if (data.wide) return { nodes: [], value: {} };
   const input = el("input");
   input.type = "checkbox";
   const label = el("label", "switch");
   label.append(input, el("span", "", s.mayInstall));
-  return { nodes: [label, el("p", "muted small", s.mayInstallNote)], get value() { return { install: input.checked }; } };
+  return { nodes: [label, el("p", "muted small", s.mayInstallNote + (claudeOwn ? s.mayInstallOwn : ""))], get value() { return { install: input.checked }; } };
 }
 
 /** 弹出系统的选文件夹窗口。返回是否已经选好，选不成时说明原因。 */
@@ -93,11 +93,11 @@ export const renderJobs = (context) => context.data.jobs.map((job) => card(job, 
 /** 停下来要装依赖，在等用户点头。理由可能是空的。 */
 export const isWanting = ({ wants }) => typeof wants === "string";
 /** 现在怎么样了。停下来问用户的，单独算一种。 */
-export const stateOf = (job) => (job.asking || isWanting(job) ? "asking" : job.status);
+export const stateOf = (job) => (job.asking || job.pending || isWanting(job) ? "asking" : job.status);
 
 export const stepText = ({ kind, detail }) => s.steps[kind](detail);
 /** 做过的步骤，不算它中途说的话。 */
-export const doneSteps = ({ steps }) => steps.filter(({ kind }) => kind !== "say");
+export const doneSteps = ({ steps }) => steps.filter(({ kind }) => !["say", "ask", "reply"].includes(kind));
 
 const stepRows = (job) => {
   const steps = doneSteps(job);
@@ -177,6 +177,66 @@ export const answerButtons = ({ asking: { options } }, act) => [
 export const installButtons = (act) => [
   act("continue", s.installAndGo, "primary", { install: true }), act("continue", s.goWithout, "", { install: false }),
 ];
+
+/** 几个问题一起问、或者能选几个的，用户已经选了哪些。后台一有变化就会重画，所以记在外面。 */
+const picked = new Map();
+
+/** 做到一半停下来问的那一件：选答案，或者点头。按下去它就接着做，不用重新开始。 */
+export function pendingNodes(job, context) {
+  const { id, kind, ...ask } = job.pending;
+  const act = actButton(job, context);
+  const answers = (...buttons) => {
+    const row = el("div", "row answers");
+    row.append(...buttons);
+    return row;
+  };
+  if (kind === "permit") {
+    const { why, title, detail } = ask;
+    return [
+      el("p", "question", s.pending.why[why]), ...(title ? [el("p", "", title)] : []), ...(detail ? [el("pre", "raw", detail)] : []), el("p", "muted small", s.pending.hint),
+      answers(act("answer", s.pending.refuse, "", { answer: { id, allow: false } }), act("answer", s.pending.allow, "", { answer: { id, allow: true } })),
+    ];
+  }
+  const { questions } = ask;
+  const reply = (list) => ({ answer: { id, allow: true, answers: list } });
+  const optionRow = (make) => ({ label, note }) => {
+    const row = el("div", "option");
+    row.append(make(label), ...(note ? [el("span", "muted small", note)] : []));
+    return row;
+  };
+  // 只有一个问题、只选一个的，点一下就算答了。
+  if (questions.length === 1 && !questions[0].many) {
+    const [{ text, options }] = questions;
+    return [el("p", "question", text), ...options.map(optionRow((label) => act("answer", label, "", reply([label])))), answers(act("answer", s.youDecide, "", reply([s.youDecideText])))];
+  }
+  if (!picked.has(id)) picked.set(id, questions.map(() => []));
+  const chosen = picked.get(id);
+  const done = button(s.pending.done, async () => {
+    done.disabled = true;
+    if (await operate(job, context, "answer", reply(chosen.map((list) => list.join("、"))))) picked.delete(id);
+    else check();
+  }, "primary");
+  const check = () => { done.disabled = chosen.some((list) => !list.length); };
+  const parts = questions.map(({ text, options, many }, i) => {
+    const part = el("div", "options");
+    const buttons = [];
+    const paint = () => { for (const one of buttons) one.setAttribute("aria-pressed", String(chosen[i].includes(one.textContent))); };
+    part.append(el("p", "question", text), ...(many ? [el("p", "muted small", s.pending.many)] : []), ...options.map(optionRow((label) => {
+      const one = button(label, () => {
+        const on = chosen[i].includes(label);
+        chosen[i] = many ? (on ? chosen[i].filter((item) => item !== label) : [...chosen[i], label]) : [label];
+        paint();
+        check();
+      });
+      buttons.push(one);
+      return one;
+    })));
+    paint();
+    return part;
+  });
+  check();
+  return [...parts, answers(done, act("answer", s.youDecide, "", reply(questions.map(() => s.youDecideText))))];
+}
 
 /** 打开项目现在的样子。没选文件夹、或者改的是渐识渐行自己时没有。 */
 export const openedButton = (context) => (context.data.opened ? [button(s.opened.look, () => { context.goToOpened(); openProject(context); }, "primary")] : []);
@@ -262,8 +322,8 @@ function card(job, context) {
     steps.append(...stepRows(job));
     const { request } = job.turns.at(-1);
     if (job.turns.length > 1 && request) node.append(el("p", "muted said", s.youSaid(request)));
-    node.append(steps);
-    row.append(go(s.say, { focus: true }), act("stop", t.stop));
+    node.append(steps, ...(job.pending ? pendingNodes(job, context) : []));
+    row.append(go(job.pending ? s.ownAnswer : s.say, { focus: true }), act("stop", t.stop));
   } else if (job.asking) {
     const { text, note } = job.asking;
     node.append(...(note ? [markdown(note)] : []), el("p", "question", text), answers(...answerButtons(job, act)));

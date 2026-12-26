@@ -60,7 +60,7 @@ app = await start("look-stops", 4504, { data: app.dir });
 ok(four.opened && await gone(() => !leftovers(app.dir) && !temps() && !rest(four.dir).length), "被强制退出：下次打开时收拾", [four.opened, leftovers(app.dir), temps(), rest(four.dir)]);
 
 // ---------- 用“启动.command”打开，没有外壳 ----------
-const alone = await second.work.call(null, "last=JSON.stringify([(await rpc('tools/list',{})).tools.some(({name})=>/page/.test(name)),input.look??false])");
+const alone = await second.work.call(null, "last=JSON.stringify([Boolean(mcp),input.look??false])");
 ok(alone.job().status === "ready" && alone.job().turns.at(-1).summary === "[false,false]", "没有外壳就不给它这个工具，照常做事", alone.job().turns.at(-1));
 await app.stop();
 end();

@@ -237,7 +237,7 @@ function openBoard(id) {
   resetView(id, "board");
   renderSidebar();
   return showBoard(id, {
-    models: () => state.models, workers: () => state.workers, noGpt: () => state.noGpt, maxRunning: () => state.maxRunning, maxSeats: () => state.maxSeats, light: () => state.light,
+    models: () => state.models, workers: () => state.workers, noGpt: () => state.noGpt, claudeOwn: () => state.claudeOwn, maxRunning: () => state.maxRunning, maxSeats: () => state.maxSeats, light: () => state.light,
     signIn: signInChatGPT, refresh: refreshState, open: openBoard, remove: () => removeBoard(id),
   });
 }

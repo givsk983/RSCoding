@@ -3,7 +3,7 @@ import { errorText, textInput } from "/dialog.js";
 import { button, el, setIcon } from "/dom.js";
 import { base64Of, draftNodes, imageFiles, MAX_IMAGES, pastedImages, picture, prepareImage } from "/images.js";
 import {
-  actButton, answerButtons, discardButton, errorOf, factsOf, installButtons, isWanting, markdown, openedButton, operate, reasonOf, reportedBy, stateOf,
+  actButton, answerButtons, discardButton, errorOf, factsOf, installButtons, isWanting, markdown, openedButton, operate, pendingNodes, reasonOf, reportedBy, stateOf,
   stepText, summaryText, swapWorker,
 } from "/jobs.js";
 import t from "/strings.zh.js";
@@ -182,14 +182,15 @@ export function openBench(id, { context, back }) {
     const ended = state === "applied";
     composer.hidden = privacy.hidden = ended;
     closedNote.hidden = !ended;
-    const mode = job.asking ? "answer" : isWanting(job) ? "wants" : state;
+    const running = job.status === "running";
+    const mode = job.asking || job.pending?.kind === "questions" ? "answer" : job.pending ? "permit" : isWanting(job) ? "wants" : state;
     input.placeholder = s.placeholder[mode] ?? "";
     input.setAttribute("aria-label", input.placeholder);
     const empty = !draft.text.trim() && !draft.images.length;
     send.textContent = state === "stopped" && empty ? j.resume : s.send[mode] ?? t.send;
     send.disabled = sending || (empty && state !== "stopped");
-    stop.hidden = state !== "running";
-    swap.hidden = state === "running";
+    stop.hidden = !running;
+    swap.hidden = running;
     const { provider } = context().workers.find((one) => one.id === job.model) ?? {};
     addPicture.disabled = seesNoPictures(job);
     addPicture.title = addPicture.disabled ? t.errors.job_image : t.attach;
@@ -298,6 +299,7 @@ export function openBench(id, { context, back }) {
       const parts = [];
       for (const step of steps) {
         if (step.kind === "say") parts.push(step.detail);
+        else if (step.kind === "ask" || step.kind === "reply") parts.push(step);
         else if (Array.isArray(parts.at(-1))) parts.at(-1).push(step);
         else parts.push([step]);
       }
@@ -309,15 +311,18 @@ export function openBench(id, { context, back }) {
       parts.forEach((part, n) => {
         const key = `${i}.${n}`;
         if (typeof part === "string") return add(`t${key}`, part, () => speech(part));
-        const last = doing && n === parts.length - 1;
+        if (part.kind === "ask") return add(`a${key}`, part, () => el("p", "question asked", part.detail));
+        if (part.kind === "reply") return add(`r${key}`, part, () => userNode([], "", part.detail));
+        const last = doing && !job.pending && n === parts.length - 1;
         add(`g${key}`, [part, last], () => fillSteps(stepsNode(key), part, last), (node) => fillSteps(node, part, last));
       });
       const sites = job.sites.filter((site) => site.turn === i);
-      if (turn.wide && (sites.length || !doing)) {
+      if (turn.wide ? sites.length || !doing : sites.length) {
         const about = [sites, steps.some(({ kind }) => kind === "search")];
         add(`n${i}`, about, () => fillSites(stepsNode(`n${i}`), ...about), (node) => fillSites(node, ...about));
       }
-      if (doing) {
+      if (doing && job.pending) add(`p${job.pending.id}`, 0, () => box("bench-ask", ...pendingNodes(job, context())));
+      else if (doing) {
         if (!Array.isArray(parts.at(-1))) add(`b${i}`, parts.length, () => el("p", "muted bench-working", parts.length ? s.working : j.preparing));
       } else if (summary) add(`e${i}`, [summary, turn.merge], () => speech(summaryText(turn)));
       else if (question) {
@@ -454,7 +459,7 @@ export function openBench(id, { context, back }) {
   }
 
   function renderFiles(job) {
-    const state = stateOf(job);
+    const state = job.pending ? "running" : stateOf(job); // 做到一半停下来问的，改动还没算好
     if (state === "running") {
       diffs.clear();
       openFiles.clear();
@@ -512,7 +517,7 @@ export function openBench(id, { context, back }) {
 
     const act = actButton(job, now);
     const clash = state === "ready" && job.overlap.length > 0;
-    const buttons = {
+    const buttons = !job.pending && {
       ready: () => [discardButton(job, now), ...(job.changes.length && !clash ? [act("apply", j.apply, "primary")] : [])],
       stopped: () => [discardButton(job, now)], asking: () => [discardButton(job, now)],
       applied: () => [act("undo", j.undo), act("dismiss", j.dismiss)],

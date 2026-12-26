@@ -15,6 +15,7 @@ const folder = join(app.home, "项目");
 mkdirSync(folder);
 writeFileSync(join(folder, "index.html"), "旧标题");
 const { work, id: board, B } = await openProject(app, folder);
+await app.post("/api/claude/hands", { own: false }); // 这个开关只管 GPT、Gemini 和 Claude 的旧接法
 const page = await openPage("wide-page");
 const { run, until } = page;
 const click = (text, root = "main") => run(`const all=[...document.querySelectorAll(${JSON.stringify(`${root} button, ${root} a`)})].filter((b)=>b.textContent.trim()===${JSON.stringify(text)}&&b.offsetParent&&!b.disabled);if(!all.length)throw new Error("没有按钮：${text}");all[0].click()`);

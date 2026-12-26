@@ -9,12 +9,12 @@ import {
 import { cluesState, deleteClue, extractNow, setExtractor, startAutoExtraction, stopExtraction } from "./clues.ts";
 import {
   addBoardMessage, addIdea, addImage, addMessage, createBoard, createConversation, deleteConversation, deleteIdea, deleteOverview, folderInUse,
-  getBoard, getConversation, getImage, getJob, getJobImage, type IdeaStatus, ideaStatuses, listBoards, listConversations, listIdeas, listImages, listMessages,
+  getBoard, getConversation, getImage, getJob, getJobImage, type IdeaStatus, ideaStatuses, listConversations, listIdeas, listImages, listMessages,
   listProblems, setBoardFolder, setBoardLook, startBackups, updateBoard, updateIdea,
 } from "./db.ts";
 import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
-import { actOnJob, goBack, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, openFolder, recoverJobs, setWide, startJob, stopJobs, workers } from "./jobs.ts";
+import { actOnJob, boardItems, claudeOwn, goBack, handleProblem, jobDiff, jobLog, markProblem, MAX_RUNNING, noGpt, openFolder, recoverJobs, setClaudeOwn, setWide, startJob, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
 import { closeEyes } from "./look.ts";
 import { choose, type Chosen, extractors, MAX_SEATS, models, systemPrompt } from "./models.ts";
@@ -234,6 +234,7 @@ async function handleJobs(res: ServerResponse, boardId: string, jobId: string | 
     agreed: typeof body.install === "boolean" ? body.install : undefined,
     worker: body.model === undefined ? undefined : readWorker(body),
     images: readImages(body.images ?? []),
+    answer: body.answer,
   });
   sendJson(res, 200, {});
 }
@@ -393,9 +394,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       workers: workers(),
       noGpt: noGpt(),
       maxRunning: MAX_RUNNING,
+      claudeOwn: claudeOwn(),
       chatgpt: chatgptStatus(),
       conversations: listConversations(),
-      boards: listBoards(),
+      boards: boardItems(),
       dataDir,
     });
   }
@@ -410,6 +412,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
   if (route === "POST /api/data/open") {
     await reveal(dataDir);
+    return sendJson(res, 200, {});
+  }
+  if (route === "POST /api/claude/hands") {
+    setClaudeOwn((await readJson(req)).own === true);
     return sendJson(res, 200, {});
   }
   if (route === "GET /api/clues") return sendJson(res, 200, cluesState());

@@ -31,6 +31,27 @@ export function showSettings({ state, signIn, signOut }) {
       ? settingRow("ChatGPT", s.chatgpt.noPlan, button(s.signInAgain, signIn), button(t.chatgpt.signOut, signOut))
       : settingRow("ChatGPT", s.chatgpt.off, button(t.chatgpt.signIn, signIn));
 
+  const own = el("label", "switch");
+  const check = el("input");
+  check.type = "checkbox";
+  check.checked = state.claudeOwn;
+  check.setAttribute("aria-label", s.own);
+  const word = el("span", "", state.claudeOwn ? s.ownOn : s.ownOff);
+  check.addEventListener("change", async () => {
+    error.textContent = "";
+    check.disabled = true;
+    try {
+      await api("/api/claude/hands", { own: check.checked });
+      state.claudeOwn = check.checked;
+    } catch (failure) {
+      error.textContent = errorText(failure);
+    }
+    check.checked = state.claudeOwn;
+    word.textContent = state.claudeOwn ? s.ownOn : s.ownOff;
+    check.disabled = false;
+  });
+  own.append(check, word);
+
   const error = el("p", "error");
   const open = button(s.openFolder, async () => {
     error.textContent = "";
@@ -44,6 +65,8 @@ export function showSettings({ state, signIn, signOut }) {
     settingRow("Claude", has("claude") ? s.claude.on : s.claude.off),
     chatgpt,
     settingRow("Gemini", has("gemini") ? s.gemini.on : s.gemini.off, ...(has("gemini") ? [] : [button(t.boards.connect.gemini, showGeminiHelp)])),
+    el("h3", "", s.hands),
+    settingRow(s.own, s.ownNote, own),
     el("h3", "", s.data),
     settingRow(s.where, [s.whereNote, el("code", "", state.dataDir)], open),
     error,

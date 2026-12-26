@@ -3,7 +3,7 @@
 // 锁文件记着每个依赖的具体版本。没有、或者和 package.json 对不上时，先补一份再照着装，补的这份算进这次的改动。
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -287,23 +287,26 @@ export async function installDeps(jobDir: string, signal: AbortSignal): Promise<
 }
 
 /**
- * “放开干活”时，AI 自己用 npm 装了依赖：装的和锁文件里写的对得上，就记成装好了，之后测试、预览、打开项目都照这一份用。
+ * AI 自己用 npm 装了依赖（“放开干活”时，和 Claude 用自带的工具时）：装的和锁文件里写的对得上，就记成装好了，之后测试、预览、打开项目都照这一份用。
  * 对不上的（只装了几个、没有锁文件、用别的工具装的）不记，用户要看成果时，照平时那样先问他要不要装。
+ * since 是它这次什么时候开始做的。
  */
-export function noteInstalled(jobDir: string): void {
+export function noteInstalled(jobDir: string, since: number): void {
   try {
-    noteIfWhole(jobDir);
+    noteIfWhole(jobDir, since);
   } catch (error) {
     console.error(error); // 没看成就当作没装，不影响它做完的事
   }
 }
-function noteIfWhole(jobDir: string): void {
+function noteIfWhole(jobDir: string, since: number): void {
   const work = join(jobDir, "work");
+  const record = join(work, "node_modules", ".package-lock.json");
+  if (!existsSync(record) || statSync(record).mtimeMs < since) return; // 这次没有装过，原来怎么算还怎么算
   const { deps, lock } = needsOf(jobDir);
   if ((deps !== "todo" && deps !== "changed") || lock) return;
   const name = lockIn(work)!;
   /** npm 装完后，在 node_modules 里记着实际装了哪些。 */
-  const got = object(readJson(join(work, "node_modules", ".package-lock.json"))?.packages);
+  const got = object(readJson(record)?.packages);
   const wanted = Object.entries(object(readJson(join(work, name))?.packages)).filter(([path, { link, optional, os, cpu }]) =>
     path.startsWith("node_modules/") && !link && !optional && fits(os, process.platform) && fits(cpu, process.arch));
   if (!wanted.every(([path, { version }]) => got[path]?.version === version && existsSync(join(work, path)))) return;

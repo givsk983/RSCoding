@@ -44,10 +44,11 @@ const answered = lastCall();
 ok(answered.resumed === began.fresh && JSON.stringify(answered.input) === '{"request":"日历","answering":"记账要用哪一种样子？","look":true}', "接着那段对话，只带回答", answered.input);
 ok(one.job().status === "ready" && !one.job().asking && one.job().changes.some(({ path }) => path === "half.txt"), "接着做完，之前的还在", one.job());
 ok(notices().at(-1).title === "做完了：事1", "做完发通知", notices().at(-1));
-const settingsOf = (args) => args[args.indexOf("--settings") + 1];
-const strict = (args) => args.filter((arg) => /^--(tools|permission|settings|safe-mode|setting-sources|strict|disable)/.test(arg)).join();
+/** 放管道的临时文件夹每次都换名字，不算。 */
+const settingsOf = (args) => args[args.indexOf("--settings") + 1].replace(/jianshi-[0-9a-f]{12}-\w+/g, "管道");
+const strict = (args) => args.filter((arg) => /^--(tools|permission|settings|safe-mode|setting-sources|strict|disallowed)/.test(arg)).join();
 ok([began, answered].every(({ args }) => args[args.indexOf("--system-prompt-snapshot") + 1] === "off"), "说明变了，接着做时也用新的");
-ok(strict(answered.args) === strict(began.args) && settingsOf(answered.args) === settingsOf(began.args) && began.args[began.args.indexOf("--tools") + 1] === "", "接着做时，限制一样不少");
+ok(strict(answered.args) === strict(began.args) && settingsOf(answered.args) === settingsOf(began.args) && began.args[began.args.indexOf("--permission-mode") + 1] === "auto", "接着做时，限制一样不少");
 
 // 没按格式写
 const two = await work(say(mark("要不要登录？")));

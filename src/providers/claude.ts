@@ -34,11 +34,11 @@ const MAX_REPLY = 30_000;
 /** 用完就算，不把对话存在电脑上。 */
 const NO_RECORD = ["--no-session-persistence"];
 
-type Block =
+export type Block =
   | { type: "text"; text: string }
   | { type: "image"; source: { type: "base64"; media_type: "image/jpeg"; data: string } };
 
-const toBlock = (data: string): Block => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
+export const toBlock = (data: string): Block => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
 
 /**
  * Claude Code 会把开头的 "/xxx" 当命令执行，把 "@文件路径" 换成文件内容。
@@ -63,7 +63,7 @@ function buildPrompt(messages: ChatMessage[]): Block[] {
   return [...images, { type: "text", text }];
 }
 
-function errorCode(reason: string, text: string): string {
+export function errorCode(reason: string, text: string): string {
   if (reason === "authentication_failed" || /not logged in|\/login/i.test(text)) return "claude_login";
   if (reason === "rate_limit" || /limit reached|usage limit|hit your .*limit/i.test(text)) return "claude_limit";
   if (reason === "model_not_found") return "model_unavailable";
@@ -133,8 +133,11 @@ export async function runClaude(
 
 /** 动手的 AI 做的一步，或者中途说的一段话（say）。 */
 export interface Step {
-  /** search 是在网上搜索；look 是在看网页，由 look.ts 写；more 是到了次数上限，自动接着做，install 是在装依赖，say 是它说的话，由 jobs.ts 写。 */
-  kind: "read" | "edit" | "run" | "search" | "look" | "more" | "install" | "say";
+  /**
+   * search 是在网上搜索；look 是在看网页，由 look.ts 写；more 是到了次数上限，自动接着做，install 是在装依赖，say 是它说的话，由 jobs.ts 写。
+   * visit 是打开外面的网址，helper 是派帮手，blocked 是自动审查没让做，ask 是做到一半问了用户什么，reply 是用户怎么答的，都只有 Claude 用自带的工具时才有（见 claude-own.ts）。
+   */
+  kind: "read" | "edit" | "run" | "search" | "look" | "more" | "install" | "say" | "visit" | "helper" | "blocked" | "ask" | "reply";
   detail: string;
 }
 

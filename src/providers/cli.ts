@@ -51,12 +51,26 @@ interface CliRun {
   /** 程序启动不了时用的错误代码。 */
   failCode: string;
   /** 程序每输出一行 JSON 就调用一次。 */
-  onEvent: (event: any) => void;
+  onEvent: (event: any, line: Line) => void;
+  /** 不止说一句话：标准输入先不关，onEvent 可以用 line 接着说，说完了要自己 finish。 */
+  open?: boolean;
 }
+
+/** 和还在运行的程序来回说话。 */
+export interface Line {
+  send: (message: object) => void;
+  /** 在等用户，多久没有输出都不算卡住；返回的函数是等到了。 */
+  wait: () => () => void;
+  /** 该说的都说完了，让它退出。留在后台的程序会让它一直等着，所以过一会儿还没退出就停掉。 */
+  finish: () => void;
+}
+
+/** 说完之后，等它自己退出的时间。 */
+const FINISH_MS = 1500;
 
 /** 运行到程序退出，返回它的报错文字。中途被 signal 停掉时正常返回，由调用的地方判断。 */
 export async function runCli(
-  { file, args, input, signal, cwd = emptyDir, env = cleanEnv(), idleMs = IDLE_TIMEOUT_MS, failCode, onEvent }: CliRun,
+  { file, args, input, signal, cwd = emptyDir, env = cleanEnv(), idleMs = IDLE_TIMEOUT_MS, failCode, onEvent, open = false }: CliRun,
 ): Promise<string> {
   const child = spawn(file, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
 
@@ -75,19 +89,46 @@ export async function runCli(
   let timedOut = false;
   const onIdle = () => { timedOut = true; kill(); };
   let idle = setTimeout(onIdle, idleMs);
+  let waiting = 0;
+  let over = false;
+  const alive = () => {
+    clearTimeout(idle);
+    if (!waiting && !over) idle = setTimeout(onIdle, idleMs);
+  };
+  let leaving: NodeJS.Timeout | undefined;
+  const line: Line = {
+    send: (message) => { if (child.stdin.writable) child.stdin.write(JSON.stringify(message) + "\n"); },
+    wait: () => {
+      waiting++;
+      alive();
+      let heard = false;
+      return () => {
+        if (heard) return;
+        heard = true;
+        waiting--;
+        alive();
+      };
+    },
+    finish: () => {
+      child.stdin.end();
+      leaving ??= setTimeout(kill, FINISH_MS);
+    },
+  };
 
   try {
-    child.stdin.end(JSON.stringify(input) + "\n");
-    for await (const line of createInterface({ input: child.stdout })) {
-      clearTimeout(idle);
-      idle = setTimeout(onIdle, idleMs);
+    line.send(input);
+    if (!open) child.stdin.end();
+    for await (const text of createInterface({ input: child.stdout })) {
+      alive();
       let event;
-      try { event = JSON.parse(line); } catch { continue; }
-      onEvent(event);
+      try { event = JSON.parse(text); } catch { continue; }
+      onEvent(event, line);
     }
     await exited;
   } finally {
+    over = true; // 用户的回答可能这之后才到，别又开始计时
     clearTimeout(idle);
+    clearTimeout(leaving);
     signal.removeEventListener("abort", kill);
   }
   if (timedOut && !signal.aborted) throw new ProviderError("timeout");

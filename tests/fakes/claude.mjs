@@ -1,6 +1,19 @@
 #!/usr/bin/env node
-const args=process.argv.slice(2),model=args[args.indexOf("--model")+1],sys=args[args.indexOf("--system-prompt")+1];
-const fs=await import("node:fs");let raw="";for await(const c of process.stdin)raw+=c;
+const args=process.argv.slice(2),own=args.includes("--permission-prompt-tool"),model=args[args.indexOf("--model")+1],sys=args[args.indexOf(own?"--append-system-prompt":"--system-prompt")+1];
+const fs=await import("node:fs");let raw="";
+// 用自带的工具时（own），和真的一样：先打招呼，再收用户的话，标准输入一直开着，能中途问用户
+const waiting=new Map(),ready=own&&new Promise(resolve=>{import("node:readline").then(({createInterface})=>createInterface({input:process.stdin}).on("line",line=>{
+ const m=JSON.parse(line);
+ if(m.type==="control_request")console.log(JSON.stringify({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}}));
+ else if(m.type==="control_response")waiting.get(m.response.request_id)?.(m.response.response);
+ else resolve(line)}))});
+if(own)raw=await ready;else for await(const c of process.stdin)raw+=c;
+let asks=0;
+/** 停下来问用户，返回用户的回答。脚本里能用 ask 问一个问题、permit 要用户点头 */
+const canUse=(tool_name,input,more={})=>new Promise(resolve=>{const request_id="ask-"+ ++asks;waiting.set(request_id,resolve);console.log(JSON.stringify({type:"control_request",request_id,request:{subtype:"can_use_tool",tool_name,input,tool_use_id:"use-"+asks,...more}}))});
+const ask=(...questions)=>canUse("AskUserQuestion",{questions:questions.map(([question,options,multiSelect=false])=>({question,header:"选",options:options.map(label=>({label,description:label+"的说明"})),multiSelect}))},{requires_user_interaction:true});
+const permit=(command,more={decision_reason_type:"sandboxOverride"})=>canUse("Bash",{command,description:"试一步"},more);
+if(own)console.log(JSON.stringify({type:"system",subtype:"init",permissionMode:fs.existsSync(process.env.HOME+"/no-auto")?"default":"auto"}));
 const content=JSON.parse(raw).message.content,text=content.at(-1).text,pictures=content.slice(0,-1).map(({source})=>source.data);
 fs.appendFileSync(process.env.HOME+"/calls.jsonl",JSON.stringify({tool:"claude",model,sys,text,pictures,args,env:Object.keys(process.env)})+"\n");
 const out=o=>console.log(JSON.stringify(o));

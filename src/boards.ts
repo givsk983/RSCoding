@@ -5,7 +5,7 @@ import {
 } from "./db.ts";
 import { correct, editsState, handedOver } from "./corrections.ts";
 import { emit } from "./events.ts";
-import { jobsState, questionOf, removeJobs, versionsState, wantsOf, wideState } from "./jobs.ts";
+import { jobsState, pendingOf, questionOf, removeJobs, versionsState, wantsOf, wideState } from "./jobs.ts";
 import { closeProject, openedState } from "./opened.ts";
 import { type Chosen, extractors, models, type Provider, reader } from "./models.ts";
 import { lookAt } from "./overview.ts";
@@ -237,6 +237,8 @@ const jobStates = { running: "正在做", ready: "做完了，等用户看", sto
 /** 停下来问用户的，把问题也告诉在座的 AI，用户可能想先和它们商量。 */
 const stateOf = (job: Job) => {
   const question = questionOf(job);
+  const pending = pendingOf(job);
+  if (pending) return pending.kind === "questions" ? `做到一半，在等用户回答：${pending.questions.map(({ text }) => text).join(" ")}` : "做到一半，在等用户点头";
   if (wantsOf(job) !== undefined) return "停下来等用户同意装依赖";
   return question ? `停下来问用户：${question.text}` : jobStates[job.status];
 };

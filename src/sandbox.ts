@@ -419,7 +419,7 @@ function wideEnv({ port, keep }: Wide, env: Record<string, string>): Record<stri
   };
 }
 
-function linkNpm(tools: Tools, bin: string): void {
+export function linkNpm(tools: Tools, bin: string): void {
   for (const name of ["npm", "npx"]) symlinkSync(join(tools.npm, "bin", `${name}-cli.js`), join(bin, name));
 }
 

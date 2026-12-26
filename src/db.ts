@@ -741,6 +741,8 @@ export interface Turn {
   install?: "now" | "always" | "no";
   /** 这一次是放开着做的。 */
   wide?: boolean;
+  /** 这一次 Claude 用的是自带的工具和保护。 */
+  own?: boolean;
   /** 用户中途关掉了“放开干活”，断网之后自动接着做的。 */
   shut?: boolean;
 }
