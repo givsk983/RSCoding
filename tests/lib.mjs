@@ -14,8 +14,8 @@ const base = process.env.JIANSHI_TEST_DIR ?? "/tmp/jianshi-check";
 mkdirSync(base, { recursive: true });
 export const root = realpathSync(base);
 
-/** 等太久没有新变化就当作卡住。 */
-const WAIT_MS = Number(process.env.T_WAIT ?? 9000);
+/** 等太久没有新变化就当作卡住。几十组一起跑时电脑很忙，等得太短会误报。 */
+const WAIT_MS = Number(process.env.T_WAIT ?? 20_000);
 
 /** 假的个人文件夹，里面有假的 claude、codex、agy、open 和 osascript。 */
 function makeHome(home) {

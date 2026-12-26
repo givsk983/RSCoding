@@ -16,7 +16,7 @@ import { undoEdit } from "./corrections.ts";
 import { watch } from "./events.ts";
 import { actOnJob, goBack, handleProblem, jobDiff, markProblem, MAX_RUNNING, noGpt, recoverJobs, startJob, stopJobs, workers } from "./jobs.ts";
 import { lockData } from "./lock.ts";
-import { choose, type Chosen, MAX_SEATS, models, systemPrompt } from "./models.ts";
+import { choose, type Chosen, extractors, MAX_SEATS, models, systemPrompt } from "./models.ts";
 import { cleanLooks } from "./overview.ts";
 import { dataDir, publicDir } from "./paths.ts";
 import { availability, chat } from "./providers/index.ts";
@@ -244,6 +244,14 @@ function readSeats(value: unknown): Chosen[] {
   return [...seats.values()];
 }
 
+/** 谁来总结。没写就是不总结。 */
+function readSummarizer(value: any): Chosen | undefined {
+  if (!value) return undefined;
+  const summarizer = choose(value.id, value.effort);
+  if (!summarizer || !availability()[summarizer.provider]) throw new HttpError(400, "bad_request");
+  return summarizer;
+}
+
 function handleProblems(boardId: string, problemId: string | undefined, action: string | undefined, body: any): void {
   const problem = listProblems(boardId).find(({ id }) => id === problemId);
   if (!problem) throw new HttpError(404, "problem_changed");
@@ -268,10 +276,17 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, path: str
   }
   if (action === "round") {
     const speakers = readSeats(body.seats);
+    const summarizer = readSummarizer(body.summary);
     const text = readText(body.text, MAX_SPEECH, false);
     if (isRunning(id)) throw new HttpError(409, "already_answering");
     if (text) addBoardMessage(id, text);
-    startRound(id, speakers);
+    startRound(id, speakers, summarizer);
+    return sendJson(res, 200, {});
+  }
+  if (action === "summary") {
+    const summarizer = readSummarizer(body);
+    if (isRunning(id)) throw new HttpError(409, "already_answering");
+    startRound(id, [], summarizer);
     return sendJson(res, 200, {});
   }
   if (action === "record") {
@@ -349,6 +364,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       app: "jianshi",
       models: models.map((model) => ({ ...model, available: available[model.provider] })),
       maxSeats: MAX_SEATS,
+      /** 每家的小模型，没选过谁来总结时用。 */
+      light: extractors.map(({ id }) => id),
       workers: workers(),
       noGpt: noGpt(),
       maxRunning: MAX_RUNNING,

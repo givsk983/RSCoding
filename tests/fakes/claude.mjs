@@ -59,5 +59,6 @@ else if(input.messages){
    {id:"a1",parent:null,text:"点子记录",note:"",n:1},{id:"a2",parent:"a1",text:"自动合并重复点子",note:"两个人说的是同一件事时只留一条",n:1},{id:"a3",parent:"a2",text:"合并前让用户看一眼",note:"",n:1},
    {id:"a4",parent:null,text:"和别人一起用",note:"",n:2},{id:"a5",parent:"a4",text:"把导图发给朋友",note:"生成一张长图",n:2},{id:"a6",parent:"zzz",text:"上级不存在",note:"",n:99},{text:""},null],
    decisions:[...(user?[{id:has?"b1":"a2",status:"todo",n:user.n}]:[]),{id:has?has.id:"a1",status:"done",n:input.messages.find(m=>m.speaker!=="用户").n}]})+"\n```")
-}else await say(`**${model}** 接着说：我想把“${input.topic}”反过来想。\n\n- 现在有 ${input.ideas.length} 条点子\n- 讨论里有 ${input.discussion.length} 条发言\n\n先做一个最小的版本试试。<img src=x onerror=alert(1)>`);
+}else if(sys.includes("把一场讨论理清楚"))await say(`总结第 ${input.previous_summary?2:1} 次，理了 ${input.discussion.length} 条。主要在说怎么让记下来的点子不乱。\n\n**大家都认同**\n- 先做最小的版本，不急着做分享。\n\n**说法不一样**\n- 先做哪一步：GPT-6.2 Sol 主张先做拍板，因为没有拍板导图会越长越乱；Gemini Hydrogen 主张先做时间线，方便回头看。\n\n**等你定**\n1. 先做拍板还是时间线？\n2. 重复的点子自动合并，还是合并前先问你？`);
+else await say(`**${model}** 接着说：我想把“${input.topic}”反过来想。\n\n- 现在有 ${input.ideas.length} 条点子\n- 讨论里有 ${input.discussion.length} 条发言\n\n先做一个最小的版本试试。<img src=x onerror=alert(1)>`);
 out({type:"result",is_error:false,result:"ok"});

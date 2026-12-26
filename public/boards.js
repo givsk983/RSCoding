@@ -12,6 +12,7 @@ import t from "/strings.zh.js";
 const s = t.boards;
 const page = document.getElementById("board");
 const SEATS_KEY = "jianshi.seats";
+const SUMMARY_KEY = "jianshi.summary";
 const STATUSES = Object.keys(s.statuses);
 const TABS = Object.keys(s.tabs);
 
@@ -129,7 +130,57 @@ const seatsToSend = () => chosenSeats().map((one) => ({ id: one.id, effort: effo
 let drawSeats;
 /** 登录 ChatGPT 之后，让“谁坐在桌边”重新画一次。 */
 export const redrawSeats = () => drawSeats?.();
+
+function savedSummary() {
+  try { return JSON.parse(localStorage.getItem(SUMMARY_KEY)) ?? {}; } catch { return {}; }
+}
+
+/** 谁来总结。用户没选过时，用在座的某一家的小模型，不把讨论发给没参加的公司。一家都用不了时没有。 */
+function summarizer() {
+  const models = app.models().filter(({ available }) => available);
+  const small = models.filter(({ id }) => app.light().includes(id));
+  return models.find(({ id }) => id === savedSummary().id)
+    ?? chosenSeats().map(({ provider }) => small.find((one) => one.provider === provider)).find(Boolean) ?? small[0];
+}
+
+const autoSummary = () => savedSummary().on !== false;
+/** 只有一位在座时，没什么要理的。 */
+const willSummarize = () => autoSummary() && chosenSeats().length > 1 && Boolean(summarizer());
+const summaryToSend = () => { const one = summarizer(); return { id: one.id, effort: effortFor(one, "summary") }; };
 export const showWork = () => { if (data?.board) showTab("work"); };
+
+/** 谁坐在桌边，和谁来总结。 */
+function tablePicker(onChange) {
+  const row = el("div", "summary-row");
+  const draw = () => {
+    const one = summarizer();
+    if (!one) return row.replaceChildren();
+    const save = (more) => {
+      localStorage.setItem(SUMMARY_KEY, JSON.stringify({ ...savedSummary(), ...more }));
+      onChange();
+    };
+    const seat = el("span", `seat on from-${one.provider}`);
+    const picker = modelPicker({
+      models: app.models().filter(({ available }) => available), place: "summary", id: one.id, short: true,
+      onChange: ({ id }) => { save({ id }); draw(); },
+    });
+    seat.append(...picker.nodes);
+    const auto = el("label", "switch");
+    auto.title = s.summary.autoHint;
+    const check = el("input");
+    check.type = "checkbox";
+    check.checked = autoSummary();
+    check.addEventListener("change", () => save({ on: check.checked }));
+    auto.append(check, el("span", "", s.summary.auto));
+    row.replaceChildren(el("span", "muted", s.summary.who), seat, auto);
+  };
+  draw();
+  // 换了在座的人，默认由谁总结可能也跟着变。
+  const seats = seatPicker(() => { draw(); onChange(); });
+  const again = drawSeats;
+  drawSeats = () => { again(); draw(); };
+  return [seats, row];
+}
 
 function seatPicker(onChange) {
   const box = el("div", "seats");
@@ -187,8 +238,9 @@ function seatPicker(onChange) {
 function seatNote() {
   const chosen = chosenSeats();
   if (!chosen.length) return s.noSeats;
-  const companies = new Set(chosen.map(({ provider }) => t.companies[provider]));
-  return s.usage(chosen.length, [...companies].join("、"));
+  const extra = willSummarize() ? [summarizer()] : [];
+  const companies = new Set([...chosen, ...extra].map(({ provider }) => t.companies[provider]));
+  return s.usage(chosen.length, [...companies].join("、"), extra[0]?.name);
 }
 
 // ---------- 项目设置 ----------
@@ -258,7 +310,7 @@ function showNew() {
     el("h2", "", s.newTitle), el("p", "muted", s.newIntro),
     field(s.topic, topic), field(s.background, background, s.backgroundHint),
     pick, el("p", "muted small", s.pickHint),
-    el("h3", "", s.seats), seatPicker(update), note, error, start,
+    el("h3", "", s.seats), ...tablePicker(update), note, error, start,
   );
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -319,10 +371,11 @@ function build() {
   const seated = el("summary");
   const showSeated = () => {
     const names = chosenSeats().map(({ name, provider }) => el("span", `seated from-${provider}`, name));
-    seated.replaceChildren(el("span", "muted", s.seated), ...(names.length ? names : [el("span", "error", s.nobody)]), el("span", "change", table.open ? s.seatsDone : s.changeSeats));
+    const summary = willSummarize() ? [el("span", "seated-summary muted", s.summary.by(summarizer().name))] : [];
+    seated.replaceChildren(el("span", "muted", s.seated), ...(names.length ? names : [el("span", "error", s.nobody)]), ...summary, el("span", "change", table.open ? s.seatsDone : s.changeSeats));
   };
   table.addEventListener("toggle", showSeated);
-  table.append(seated, seatPicker(() => { showSeated(); note.textContent = seatNote(); renderSend(); }));
+  table.append(seated, ...tablePicker(() => { showSeated(); note.textContent = seatNote(); renderProject(); renderSend(); }));
   table.open = !chosenSeats().length;
   showSeated();
 
@@ -364,11 +417,20 @@ function showTab(tab) {
   for (const node of Object.values(ui.tabs)) node.setAttribute("aria-pressed", String(node.dataset.tab === tab));
 }
 
-/** 输入框下面那一行：这一轮会不会先看项目。 */
+/** AI 的发言，不算总结。 */
+const isSpeech = ({ model, angle }) => Boolean(model) && angle !== "summary";
+/** 上次总结之后，又说了几句。 */
+const notSummarized = () => data.messages.slice(data.messages.findLastIndex(({ angle }) => angle === "summary") + 1).filter(isSpeech).length;
+
+/** 输入框下面那一行：这一轮会不会先看项目；有没总结过的，可以现在就总结。 */
 function renderProject() {
   const { folder, look } = data.board;
   const toSetup = (text) => button(text, () => showTab("setup"), "link");
-  ui.project.replaceChildren(...(!folder ? [toSetup(s.letThemLook)] : look ? [toSetup(s.looking(nameOfFolder(folder)))] : []));
+  const canSum = !data.run && notSummarized() > 1 && summarizer();
+  ui.project.replaceChildren(
+    ...(!folder ? [toSetup(s.letThemLook)] : look ? [toSetup(s.looking(nameOfFolder(folder)))] : []),
+    ...(canSum ? [button(s.summary.now(canSum.name), () => { if (!busy()) begin("summary", summaryToSend()); }, "link")] : []),
+  );
 }
 
 function fitInput() {
@@ -404,7 +466,7 @@ async function round(text) {
   const typed = input.value;
   input.value = "";
   fitInput();
-  if (await begin("round", { text, seats: seatsToSend() })) return;
+  if (await begin("round", { text, seats: seatsToSend(), summary: willSummarize() ? summaryToSend() : null })) return;
   // 没发出去：把内容放回输入框，免得白写。
   input.value = typed;
   fitInput();
@@ -448,7 +510,12 @@ function renderSend() {
 
 function speech({ model, angle }) {
   const node = el("article", model ? `assistant from-${app.models().find(({ id }) => id === model)?.provider}` : "user");
-  if (model) {
+  if (angle === "summary") {
+    node.classList.add("summary");
+    const who = el("div", "who", s.summary.title);
+    who.append(el("span", "angle", modelName(model)));
+    node.append(who);
+  } else if (model) {
     const who = el("div", "who", modelName(model));
     if (s.angles[angle]) who.append(el("span", "angle", s.angles[angle]));
     node.append(who);
@@ -513,10 +580,10 @@ function renderMessages() {
   });
 
   ui.live = null;
-  if (data.run?.stage === "speaking" && data.run.model) {
+  if (["speaking", "summarizing"].includes(data.run?.stage) && data.run.model) {
     ui.live = speech(data.run);
     ui.live.node.classList.add("pending");
-    ui.live.body.textContent = t.thinking;
+    ui.live.body.textContent = data.run.stage === "summarizing" ? s.summary.working : t.thinking;
     shown.push(ui.live.node);
     if (data.run.queue.length) shown.push(el("p", "muted next", s.next(data.run.queue.map(modelName).join("、"))));
   } else if (data.run?.stage === "reading") {
@@ -547,6 +614,7 @@ function renderNotice() {
   const texts = {
     reading: (code) => s.notLooked(codeText(code), Boolean(data.overview)),
     speaking: (code, model) => s.missed(modelName(model), codeText(code)),
+    summarizing: (code, model) => s.summary.failed(modelName(model), codeText(code)),
     recording: (code) => s.notRecorded(codeText(code)),
   };
   const lines = data.failures.map(({ stage, model, code }) => el("p", "error", texts[stage](code, model)));

@@ -596,8 +596,10 @@ export function listBoardMessages(boardId: string): BoardMessage[] {
 
 export function addBoardMessage(
   boardId: string, content: string, model: string | null = null, angle: string | null = null, complete = true,
-): void {
-  boardStatements.addMessage.run(randomUUID(), boardId, model, angle, content, complete ? 1 : 0, new Date().toISOString());
+): string {
+  const id = randomUUID();
+  boardStatements.addMessage.run(id, boardId, model, angle, content, complete ? 1 : 0, new Date().toISOString());
+  return id;
 }
 
 export function listIdeas(boardId: string): Idea[] {
