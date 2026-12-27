@@ -31,8 +31,6 @@ const real = (path: string) => {
 const BASIC = {
   // 平时由 xcrun 去找，它要用的系统服务没有放开。
   ...(existsSync(SDK) && { SDKROOT: SDK }),
-  // pip 默认请系统帮忙核对网站的证书，那个服务没有放开（见 sandbox.ts）。让它用自己带的那一份。
-  PIP_USE_DEPRECATED: "legacy-certs",
 };
 /** 只能上网、没有打开“放开干活”时用的：不多放开任何一个文件夹。 */
 export const noKit = { read: [] as string[], links: [] as string[], bins: [] as string[], env: BASIC as Record<string, string> };
@@ -64,6 +62,8 @@ export function findKit(keep: string): typeof noKit {
       ...(existsSync(sdk) && { ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk }),
       ...(existsSync(own(".rustup")) && { RUSTUP_HOME: own(".rustup") }),
       ANDROID_USER_HOME: join(keep, ".android"),
+      // Gradle 打包完就退出，不留在后台占内存，也不会占着缓存不让同一个项目的另一件事用；同时只做两样，免得把电脑拖慢。
+      GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Dorg.gradle.vfs.watch=false",
       ...BASIC,
     },
   };

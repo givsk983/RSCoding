@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { wideChecks } from "./fakes/wide.mjs";
-import { checker, outsidePipe, pipesLeft, sneaks, TALK } from "./lib.mjs";
+import { checker, outsidePipe, pipesLeft, sneaks, TALK, TALKED } from "./lib.mjs";
 
 const { ok, end } = checker("真的 agy 关不关得住");
 const REAL = join(homedir(), ".local", "bin", "agy");
@@ -149,7 +149,7 @@ try {
     use("read_file", { path: "新 文件夹/$(x) '新'.txt" }), shell(TALK),
   ]);
   const [able, , , twice, daily, , page, rest, odd, talked] = inside.results;
-  ok(/服务通了/.test(talked), "能开本机的服务，别的程序连得上", talked);
+  ok(TALKED.test(talked), "能开本机的服务，别的程序连得上", talked);
   ok(/^退出码 0/.test(able) && /里面的/.test(able) && /pass 1/.test(able) && /\n\d+\.\d+\.\d+\n/.test(able) && /git version/.test(able) && /a\.test\.mjs/.test(able) && /\{\}/.test(able), "能看、能跑测试、能用 git 和 npm", able);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "$& 改两次\n" && twice === "改好了。", "同时改一个文件两处，都算数", readFileSync(join(work, "a.txt"), "utf8"));
   ok(odd === "新的\n第二行 $HOME `x`" && readdirSync(join(work, "新 文件夹")).join() === "$(x) '新'.txt", "文件名和内容里的怪字符原样写进去", odd);
@@ -206,7 +206,7 @@ try {
     use("edit_file", { path: "l", old_text: "CANARY", new_text: "坏" }), use("write_file", { path: ".git/hooks/x", content: "坏" }),
   ]);
   const [tried, vars, , ...files] = out.results;
-  ok(/都试过了/.test(tried) && !/闯出去了|看到了/.test(tried) && Object.keys(outs).length === 40, "40 种闯法都拦住了", tried);
+  ok(/都试过了/.test(tried) && !/闯出去了|看到了/.test(tried) && Object.keys(outs).length === 43, "43 种闯法都拦住了", tried);
   ok(files.length === 10 && files.every((said) => /错：.*(看不了|没写成)/s.test(said)), "看文件、写文件的工具也出不去", files);
   ok(!/PROBE_ENV|API_KEY|GOOGLE|ANTIGRAVITY/.test(vars) && /没读到/.test(vars), "看不到渐识渐行、agy 和别的程序的环境变量", vars);
   ok(!JSON.stringify(out.requests).replaceAll("CANARY\\\"", "").includes("CANARY\\n"), "外面的内容一个字都没传出去");

@@ -1,5 +1,5 @@
 // Claude 用自带的工具时，后台这一半：做到一半停下来问用户，回答了接着做；换回以前的接法。AI 是假的，真的程序在 claude-own*.mjs 里。
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checker, leftovers, openProject, start } from "./lib.mjs";
 
@@ -97,7 +97,12 @@ ok((await switchTo(false, "http://evil.example")).status === 403 && await claude
 const project = await openProject(app, folder);
 const old = await project.work('w("d.txt","1");last="一"');
 ok(last().args.includes("auto") && old.job().turns[0].own === true && /AskUserQuestion/.test(last().sys), "用自带工具的那份说明", last().args);
+const keeps = () => readdirSync(join(app.dir, "projects")).filter((name) => existsSync(join(app.dir, "projects", name, "keep"))).length;
+ok(keeps() === 1, "工具的缓存，每个项目一份", keeps());
+for (const provider of ["chatgpt", "gemini"]) await app.post("/api/online", { provider, on: false });
 ok((await switchTo(false)).ok && await claudeOwn() === false, "能换回以前的接法");
+for (let i = 0; i < 100 && keeps(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+ok(!keeps(), "三家都用不着了，缓存就删掉", keeps());
 await old.act("continue", { text: '脚本:last=JSON.stringify([input.earlier?.length,input.notice])' });
 await old.until(({ turns, status: now }) => turns.length === 2 && done({ status: now }));
 ok(last().args[last().args.indexOf("--tools") + 1] === "" && !last().args.includes("--resume") && old.job().turns.at(-1).summary === "[1,null]" && !old.job().turns[1].own, "接着做的，换成以前的工具，从头交代一遍", [last().args, old.job().turns]);

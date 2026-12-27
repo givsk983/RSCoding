@@ -7,8 +7,10 @@
 import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
+import { javaPlaces, javaProxy, layJava } from "../java.ts";
 import { findKit } from "../kit.ts";
 import { findTools, linkNpm, openPorts } from "../sandbox.ts";
+import { findPython, pipEnv } from "../python.ts";
 import { errorCode, type Step, toBlock, type WorkRequest } from "./claude.ts";
 import { cleanEnv, escapeMentions, findTool, type Line, runCli } from "./cli.ts";
 import { openTools, SERVER } from "./tools.ts";
@@ -31,6 +33,8 @@ export type Answer = { allow: true; answers?: string[] } | { allow: false; words
 
 export interface OwnRequest extends Omit<WorkRequest, "mode" | "cwd" | "wide" | "session"> {
   jobDir: string;
+  /** 给这个项目准备的文件夹，当作个人文件夹用，工具下载的缓存、安卓的签名都在里面，同一个项目的下一件事接着用。不给就只给这件事用一份。 */
+  keep?: string;
   session: { id: string; resume: boolean };
   /** 停下来问用户，等到回答为止。gone 中断了，就是它不问了。 */
   onAsk: (ask: Ask, gone: AbortSignal) => Promise<Answer>;
@@ -53,13 +57,14 @@ const text = (value: unknown, max: number) => String(value ?? "").trim().slice(0
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const hostOf = (url: unknown) => (URL.canParse(String(url)) ? new URL(String(url)).hostname : "");
 
-/** 它在副本旁边自己的地方：个人文件夹、临时文件夹，和放 node、npm 的文件夹。随副本一起删。 */
+/** 它在副本旁边自己的地方：临时文件夹，和放 node、npm 的文件夹；没有给项目准备的文件夹时，个人文件夹也在这里。随副本一起删。 */
 export const ownDir = (jobDir: string) => join(jobDir, "own");
 
 /** 备好动手的地方。返回给 Claude Code 的设置和环境变量；用完调用 close，停掉它留在后台的程序。 */
-function openPlace(jobDir: string, tools: string[]) {
+function openPlace(jobDir: string, tools: string[], keep?: string) {
   const [work, own] = [realpathSync(join(jobDir, "work")), join(realpathSync(jobDir), "own")];
-  const [home, temp, bin] = ["home", "temp", "bin"].map((name) => join(own, name));
+  const [spare, temp, bin] = ["home", "temp", "bin"].map((name) => join(own, name));
+  const home = keep ?? spare;
   for (const dir of [temp, bin]) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   for (const dir of [home, temp, bin]) mkdirSync(dir, { recursive: true });
 
@@ -70,22 +75,28 @@ function openPlace(jobDir: string, tools: string[]) {
     symlinkSync(node.node, join(bin, "node"));
     linkNpm(node, bin);
   }
-  // 沙盒不许在本机开端口（开了就分不清是连自己的服务，还是连本机别的程序），Node 的服务换成走管道，见 preview-guard.cjs。
+  const java = layJava(bin, kit.env.JAVA_HOME);
+  const python = findPython();
+  // 沙盒不许在本机开端口（开了就分不清是连自己的服务，还是连本机别的程序），Node、Python 和 Java 的服务换成走管道，见 preview-guard 开头的两个文件和 java-guard.c。
   const ports = openPorts(work, temp, true);
   const { JIANSHI_RUN, ...guard } = ports.env;
 
   /** 每条命令之前先设好这些。写在这里而不是交给 Claude Code，是因为它自己还要用真的个人文件夹去登录。 */
   const vars: Record<string, string> = {
-    ...kit.env, ...guard, HOME: home, TMPDIR: temp, TMPPREFIX: join(temp, "zsh"),
-    PATH: [bin, ...kit.bins, "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+    ...kit.env, ...(python && pipEnv(python, 7)), ...(java && { JAVA_HOME: java }), ...guard, HOME: home, JAVA_TOOL_OPTIONS: javaPlaces(home, temp).join(" "), TMPDIR: temp, TMPPREFIX: join(temp, "zsh"),
+    PATH: [bin, ...(python ? [python.bin] : []), ...kit.bins, "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
     GIT_CEILING_DIRECTORIES: dirname(work), NODE_USE_ENV_PROXY: "1",
     npm_config_update_notifier: "false", npm_config_min_release_age: "7", // 新选版本时，只挑发布满 7 天的，和渐识渐行自己装依赖时一样（见 deps.ts）
   };
   const setup = join(own, "env.sh");
   writeFileSync(setup, [
     ...Object.entries(vars).map(([name, value]) => `export ${name}=${quote(value)}`),
-    // 能上网的命令，沙盒会给一个代理。告诉 preview-guard.cjs 那个端口是真的，不用换成管道。
-    'if [ -n "$HTTPS_PROXY" ]; then JIANSHI_GATE="${HTTPS_PROXY##*:}"; export JIANSHI_GATE="${JIANSHI_GATE%%/*}"; fi', "",
+    // 能上网的命令，沙盒会给一个代理，写成 http://名字:口令@127.0.0.1:端口。告诉 preview-guard.cjs 那个端口是真的，不用换成管道；也告诉 Java，它自己不会看。
+    'if [ -n "$HTTPS_PROXY" ]; then',
+    '  JIANSHI_GATE="${HTTPS_PROXY##*:}"; export JIANSHI_GATE="${JIANSHI_GATE%%/*}"',
+    '  case "$HTTPS_PROXY" in *://*:*@*) proxy_who="${HTTPS_PROXY#*://}"; proxy_who="${proxy_who%@*}"',
+    `    JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS ${javaProxy("127.0.0.1", "$JIANSHI_GATE", { name: "${proxy_who%%:*}", word: "${proxy_who#*:}" }).join(" ")}"; unset proxy_who;;`,
+    "  esac", "fi", "",
   ].join("\n"));
 
   const settings = {
@@ -103,7 +114,7 @@ function openPlace(jobDir: string, tools: string[]) {
       filesystem: {
         denyRead: ["/Users", "/Volumes", "/private/tmp", "/private/var/folders", ...["/opt/homebrew", "/usr/local"].flatMap((dir) => [join(dir, "etc"), join(dir, "var")])],
         allowRead: [
-          work, own, ports.dir, ...kit.read, ...(node ? [node.node, node.npm] : []),
+          work, own, home, ports.dir, ...kit.read, ...(python ? [python.home] : []), ...(node ? [node.node, node.npm] : []),
           join(dirname(work), "package.json"), // 往上找 package.json 找到这里就停，原因见 workspace.ts 开头
           join(homedir(), ".claude", "shell-snapshots"), // 它自己记下的“终端”设置，每条命令开头都要读
         ],
@@ -178,11 +189,11 @@ function toReply({ tool_name: name, input = {} }: any, answer: Answer): object {
  * 要接着做、但那段对话已经不在了，报错 session_missing。它的自动审查用不了，报错 claude_no_auto，一步都不做。
  */
 export async function workWithOwnClaude(
-  { model, effort, system, input, images = [], jobDir, session, eyes, signal, onStep, onText, onAsk, onSite }: OwnRequest,
+  { model, effort, system, input, images = [], jobDir, session, eyes, signal, onStep, onText, onAsk, onSite, keep }: OwnRequest,
 ): Promise<string> {
   const file = findTool("claude");
   if (!file) throw new ProviderError("claude_missing");
-  const place = openPlace(jobDir, eyes?.tools.map(({ name }) => name) ?? []);
+  const place = openPlace(jobDir, eyes?.tools.map(({ name }) => name) ?? [], keep);
   const served = eyes && await openTools(eyes).catch((error) => {
     place.close();
     throw error;

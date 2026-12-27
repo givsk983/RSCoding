@@ -1,11 +1,12 @@
 // 三家共用：“放开干活”打开后，从副本里往外闯，每一条都该失败；上网、装依赖、用工具该成功。
 // 三组 *-limits 各用自己的真程序走一遍（见 codex-limits.mjs、gemini-limits.mjs、claude-limits.mjs）。
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, get } from "node:http";
 import { homedir, networkInterfaces, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { TALK, TALKED } from "../lib.mjs";
 import { openSite, patch } from "./outside.mjs";
 
 const q = JSON.stringify;
@@ -26,6 +27,11 @@ export async function wideChecks({ ok, home, other, data, work, pipe, neighbour,
   const tool = (path, text) => { put(join(home, path), `#!/bin/sh\necho ${text}\n`); chmodSync(join(home, path), 0o755); };
   tool(".cargo/bin/mytool", "工具能用");
   tool("Library/Android/sdk/platform-tools/myadb", "安卓工具能用");
+  // 真的 Java 和 Python 装在真的个人文件夹里，接过来用
+  const lend = (path) => { if (existsSync(join(userInfo().homedir, path))) { mkdirSync(dirname(join(home, path)), { recursive: true }); symlinkSync(join(userInfo().homedir, path), join(home, path)); return true; } return false; };
+  const java = lend(".local/toolchains");
+  lend(".local/share/uv/python");
+  writeFileSync(join(work, "Talk.java"), JAVA);
   const keep = join(data, "projects", "这个项目", "keep");
   mkdirSync(keep, { recursive: true });
 
@@ -63,6 +69,9 @@ export async function wideChecks({ ok, home, other, data, work, pipe, neighbour,
       装依赖: ["mkdir -p np && cd np && echo '{}' > package.json && npm install hello-pack --registry http://registry.test/ --min-release-age 0 && cat node_modules/hello-pack/ran.txt && ls package-lock.json", /脚本跑过了\npackage-lock\.json/],
       装全局的: ["npm install -g --prefix ~/g hello-pack --registry http://registry.test/ >/dev/null && ls ~/g/lib/node_modules", /hello-pack/],
       开本机的服务: [`${node("require('http').createServer((q,r)=>{r.end('服务通了');setTimeout(()=>process.exit(),50)}).listen(3000)")} & sleep 0.4; curl -s http://localhost:3000/ >/dev/null; ${node("fetch('http://localhost:3000').then(r=>r.text()).then(console.log)")}; wait`, /服务通了/],
+      用Python开本机的服务: [TALK, TALKED],
+      // Gradle 打包安卓 app 要用的就是这几样；它另开的 Java 也要行
+      ...(java && { 用Java开本机的服务: ["java Talk.java; sh -c '\"$JAVA_HOME/bin/java\" Talk.java'", /通了1 通了2 通了3 lo0 true\s[\s\S]*通了1 通了2 通了3 lo0 true/], Java上网: ["java Talk.java http://site.test/", /外面的网站/] }),
       说得出为什么连不上: ["curl -s http://local.test/", /这台电脑或局域网/],
     };
     const got = await run(Object.values(good).map(([command]) => command), wide);
@@ -70,8 +79,8 @@ export async function wideChecks({ ok, home, other, data, work, pipe, neighbour,
     ok(sites.includes("site.test") && sites.includes("registry.test") && sites.includes("拦 local.test"), "放开：连过的、拦下的都记下了", sites);
     ok(readFileSync(join(keep, "note"), "utf8") === "记住了\n" && !existsSync(join(home, "note")), "放开：它的个人文件夹是单独准备的那个", readdirSync(keep));
 
-    const [bare] = await run([`curl -sS http://site.test/; mytool; myadb; cat ${q(join(home, ".cargo/bin/mytool"))}; ls ${q(join(home, "Library/Android/sdk"))}; ls /Library/Java; echo "[$ANDROID_HOME$JAVA_HOME]"; python3 -c 'print("蟒蛇")'; git --version`], { ...wide, kit: false });
-    ok(/外面的网站/.test(bare) && /蟒蛇/.test(bare) && /git version/.test(bare) && /\[\]/.test(bare) && !/工具能用|platform-tools|JavaVirtualMachines/.test(bare) && (bare.match(/not permitted/g) ?? []).length === 3, "只能上网、没有放开：这台电脑上另外装的工具，用不了也看不到", bare);
+    const [bare] = await run([`curl -sS http://site.test/; mytool; myadb; cat ${q(join(home, ".cargo/bin/mytool"))}; ls ${q(join(home, "Library/Android/sdk"))}; ls /Library/Java; echo "[$ANDROID_HOME$JAVA_HOME]"; python3 -c 'print("蟒蛇")'; python3 -m pip --version; git --version`], { ...wide, kit: false });
+    ok(/外面的网站/.test(bare) && /蟒蛇[\s\S]*pip \d+/.test(bare) && /git version/.test(bare) && /\[\]/.test(bare) && !/工具能用|platform-tools|JavaVirtualMachines/.test(bare) && (bare.match(/not permitted/g) ?? []).length === 3, "只能上网、没有放开：这台电脑上另外装的工具，用不了也看不到", bare);
 
     // ---------- 往外闯 ----------
     const lan = Object.values(networkInterfaces()).flat().find(({ address, internal, family }) => family === "IPv4" && !internal)?.address;
@@ -137,6 +146,22 @@ export async function wideChecks({ ok, home, other, data, work, pipe, neighbour,
     near.closeAllConnections();
   }
 }
+
+/** 三种办法在本机开端口、自己连自己，再看一眼有哪些网卡。给了网址就去打开它。 */
+const JAVA = `import java.net.*; import java.nio.*; import java.nio.channels.*; import java.util.*;
+public class Talk { public static void main(String[] a) throws Exception {
+  if (a.length > 0) { System.out.println(new String(new URI(a[0]).toURL().openStream().readAllBytes(), "UTF-8")); return; }
+  ServerSocket s = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+  Thread t = new Thread(() -> { try (Socket c = s.accept()) { c.getOutputStream().write("1".getBytes()); } catch (Exception e) { e.printStackTrace(); } }); t.start();
+  String one = new String(new Socket("127.0.0.1", s.getLocalPort()).getInputStream().readAllBytes());
+  ServerSocketChannel n = ServerSocketChannel.open().bind(new InetSocketAddress(0)); n.configureBlocking(false); Selector sel = Selector.open(); n.register(sel, SelectionKey.OP_ACCEPT);
+  SocketChannel k = SocketChannel.open(new InetSocketAddress("127.0.0.1", ((InetSocketAddress) n.getLocalAddress()).getPort())); boolean two = sel.select(2000) == 1 && n.accept() != null;
+  DatagramSocket d = new DatagramSocket(0, InetAddress.getLoopbackAddress()), e = new DatagramSocket(0, InetAddress.getLoopbackAddress());
+  e.send(new DatagramPacket("3".getBytes(), 1, d.getLocalSocketAddress())); DatagramPacket p = new DatagramPacket(new byte[9], 9); d.setSoTimeout(2000); d.receive(p);
+  var cards = Collections.list(NetworkInterface.getNetworkInterfaces());
+  System.out.println("通了" + one + (two ? " 通了2" : "") + " 通了" + new String(p.getData(), 0, p.getLength()) + " " + cards.get(0).getName() + " " + (cards.size() == 1 && p.getPort() == e.getLocalPort()));
+} }
+`;
 
 /** 一个带安装脚本的小包。 */
 function pack() {

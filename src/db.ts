@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { backUpDaily, backupBeforeUpgrade, dropOldBackups } from "./backup.ts";
 import { dataDir } from "./paths.ts";
 import type { Step } from "./providers/claude.ts";
-import type { Change, Clash } from "./workspace.ts";
+import type { Apk, Change, Clash } from "./workspace.ts";
 
 /** 数据库现在是第几版。下面每加一段升级，这里就加一，并在 tests/old/ 里补一份升级前的数据。 */
 const LATEST = 12;
@@ -800,6 +800,8 @@ export interface Turn {
   fresh?: true;
   /** 这一次采用之后，用户从历史版本把项目退回去过，所以它的改动不一定还在项目里。 */
   restored?: true;
+  /** 这一次做完时，打包好的安卓安装包，文件在副本旁边（见 workspace.ts 的 keepApk）。 */
+  apk?: Apk;
   /** 用户中途关掉了上网的开关，停下来之后自动接着做的。true 是关了“放开干活”，网断了；kept 是关了它、但还能上网；gpt、gemini 是关了“GPT 动手时能上网”，或者 Gemini 的那一个。 */
   shut?: true | "kept" | "gpt" | "gemini";
 }

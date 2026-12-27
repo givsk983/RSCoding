@@ -25,7 +25,7 @@ import { chat } from "./providers/index.ts";
 import { type ChatMessage, ProviderError } from "./providers/types.ts";
 import { closePorts } from "./sandbox.ts";
 import { inApp, onQuit, tellShell } from "./shell.ts";
-import { endTryouts } from "./tryout.ts";
+import { endTryouts, previewOnline, setPreviewOnline } from "./tryout.ts";
 import { availability, checkUsage, forgetUsage, stopUsage, usageState } from "./usage.ts";
 import { finishChanges } from "./versions.ts";
 import { checkFolder, ConflictError, pickFolder, reveal } from "./workspace.ts";
@@ -404,6 +404,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       maxRunning: MAX_RUNNING,
       claudeOwn: claudeOwn(),
       online: onlineState(),
+      previewOnline: previewOnline(),
       usage: usageState(),
       chatgpt: chatgptStatus(),
       conversations: listConversations(),
@@ -438,6 +439,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const { provider, on } = await readJson(req);
     if (provider !== "chatgpt" && provider !== "gemini") throw new HttpError(400, "bad_request");
     setOnline(provider, on === true);
+    return sendJson(res, 200, {});
+  }
+  if (route === "POST /api/preview/online") {
+    setPreviewOnline((await readJson(req)).on === true);
     return sendJson(res, 200, {});
   }
   if (route === "GET /api/clues") return sendJson(res, 200, cluesState());

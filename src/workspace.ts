@@ -11,6 +11,7 @@
 //   codex/      GPT 动手时，Codex 的设置和说过的话（见 providers/codex.ts）
 //   gemini/     Gemini 动手时，那段对话的编号和临时文件（见 providers/gemini-work.ts）
 //   claude/     Claude 动手时的临时文件，做完就删（见 providers/claude.ts）
+//   out    AI 打包好的安卓安装包，只留最新的一个
 //   deps.json 装依赖时记下的（见 deps.ts），依赖本身在 work/node_modules
 //   git    只用来列文件的空 git 仓库，不会动用户自己的 git
 //   package.json  空的。Node 会往上层文件夹找它，找到这里就停，不会因为更上层不许读而报错
@@ -575,3 +576,40 @@ export async function settled(jobDir: string, clashes: Clash[]): Promise<boolean
 
 /** 在访达里打开文件夹，或者用平时的浏览器打开网页。 */
 export const reveal = (path: string) => run("open", [path]);
+/** 在访达里打开它所在的文件夹，选中它。 */
+export const showFile = (path: string) => run("open", ["-R", path]);
+
+// ---------- 安卓安装包 ----------
+
+/** 打包好的一个安装包。stale 是打包之后，代码又改过。 */
+export interface Apk { size: number; stale: boolean }
+
+/** 打包时用不上的文件，它们变了不算代码改过。 */
+const NOT_CODE = /(^|\/)\.gitignore$|\.(md|txt)$/i;
+
+/** AI 打包的安装包在 build 文件夹里，不算它的改动，副本换新的时候也会没了，所以挑最新的一个另外留一份，取名 name.apk。没有就返回 undefined。 */
+export async function keepApk(jobDir: string, name: string, changes: Change[]): Promise<Apk | undefined> {
+  const [work, out] = [join(jobDir, "work"), join(jobDir, "out")];
+  await rm(out, { recursive: true, force: true });
+  const built: { path: string; at: number }[] = [];
+  const look = (dir: string) => {
+    for (const entry of readdirSync(join(work, dir), { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) { if (!["node_modules", ".git", ".gradle", "intermediates", "androidTest"].includes(entry.name)) look(path); }
+      else if (entry.isFile() && entry.name.endsWith(".apk")) built.push({ path, at: lstatSync(join(work, path)).mtimeMs });
+    }
+  };
+  look("");
+  const newest = built.sort((a, b) => b.at - a.at).find(({ path }) => /(^|\/)build\//.test(path));
+  const info = newest && await fileAt(work, newest.path);
+  if (!info) return undefined;
+  await copy(join(work, newest.path), join(out, `${name}.apk`));
+  const times = await Promise.all(changes.filter(({ path }) => !NOT_CODE.test(path)).map(({ path }) => fileAt(work, path)));
+  return { size: info.size, stale: times.some((one) => one && one.mtimeMs > newest.at) };
+}
+/** 留着的那个安装包在哪里。 */
+export function apkIn(jobDir: string): string | undefined {
+  const out = join(jobDir, "out");
+  const [name] = existsSync(out) ? readdirSync(out).filter((one) => one.endsWith(".apk")) : [];
+  return name && join(out, name);
+}

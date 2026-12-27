@@ -27,7 +27,7 @@ const show = async (server) => {
 const turns = [0, 1, 2].map(() => { let last = Promise.resolve(); return (next) => (last = last.then(next)); });
 const reasons = Object.fromEntries(await Promise.all(Object.entries({
   preview_missing: 'require("没有这个包")', preview_code: "let a = ;", preview_failed: 'console.log("不想干了");process.exit(1)', preview_silent: "setInterval(()=>{},1000)",
-  preview_blocked: `require("fs").readFileSync(${JSON.stringify(join(app.home, "secret.txt"))})`, preview_offline: 'require("dns").lookup("example.com",(e)=>{throw e})',
+  preview_blocked: `require("fs").readFileSync(${JSON.stringify(join(app.home, "secret.txt"))})`, preview_unreached: 'require("dns").lookup("example.com",(e)=>{throw e})',
 }).map(async ([name, server], i) => [name, await turns[i % 3](() => show(server))])));
 for (const [name, { code: got, detail }] of Object.entries(reasons)) ok(got === name, `说得清原因：${name}`, { got, detail });
 ok(reasons.preview_failed.detail.includes("不想干了") && !JSON.stringify(reasons).includes(app.dir), "附上它的原话，不带长长的路径", reasons.preview_failed);

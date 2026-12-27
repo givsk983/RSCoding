@@ -283,6 +283,49 @@ export async function fakeNpm() {
   };
 }
 
+/** 假的 PyPI，和上面一样不联网。publish 上架一个包，files 是包里的文件，days 是几天前发布的，more 是另外写进说明的（例如它又要用什么）。 */
+export async function fakePypi() {
+  const HOST = "http://pypi.test/";
+  const shelf = {};
+  const asked = [];
+  const publish = (name, version, days, files, { needs = [], commands = {} } = {}) => {
+    const temp = join(root, "wheels", `${process.pid}-${name}-${version}`);
+    const info = `${name}-${version}.dist-info`;
+    const all = {
+      ...files, [`${info}/METADATA`]: `Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n${needs.map((one) => `Requires-Dist: ${one}\n`).join("")}`,
+      [`${info}/WHEEL`]: "Wheel-Version: 1.0\nGenerator: x\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+      ...(Object.keys(commands).length && { [`${info}/entry_points.txt`]: `[console_scripts]\n${Object.entries(commands).map(([key, value]) => `${key} = ${value}\n`).join("")}` }),
+    };
+    all[`${info}/RECORD`] = [...Object.keys(all), `${info}/RECORD`].map((path) => `${path},,\n`).join("");
+    for (const [path, text] of Object.entries(all)) {
+      mkdirSync(dirname(join(temp, path)), { recursive: true });
+      writeFileSync(join(temp, path), text);
+    }
+    const file = `${name}-${version}-py3-none-any.whl`;
+    execFileSync("/usr/bin/zip", ["-q", "-r", join(temp, "..", `${process.pid}-${file}`), "."], { cwd: temp });
+    const wheel = readFileSync(join(temp, "..", `${process.pid}-${file}`));
+    shelf[`files/${file}`] = wheel;
+    const page = shelf[`simple/${name}/`] ??= { meta: { "api-version": "1.1" }, name, versions: [], files: [] };
+    page.versions.push(version);
+    page.files.push({ filename: file, url: `${HOST}files/${file}`, hashes: { sha256: createHash("sha256").update(wheel).digest("hex") }, "upload-time": new Date(Date.now() - days * 86_400_000).toISOString(), size: wheel.length });
+  };
+  const site = createSite((req, res) => {
+    const path = decodeURIComponent(req.url.replace(HOST, "").replace(/^\//, ""));
+    asked.push(path);
+    const found = shelf[path];
+    if (!found) return void res.writeHead(404).end();
+    if (Buffer.isBuffer(found)) return void res.end(found);
+    // 旧的 pip 只认网页那种写法。
+    if (/simple\.v1\+json/.test(req.headers.accept ?? "")) return void res.writeHead(200, { "content-type": "application/vnd.pypi.simple.v1+json" }).end(JSON.stringify(found));
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!DOCTYPE html><html><body>${found.files.map(({ filename, url, hashes }) => `<a href="${url}#sha256=${hashes.sha256}">${filename}</a>`).join("")}</body></html>`);
+  });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  return {
+    asked, publish, env: { JIANSHI_PYPI: `${HOST}simple/`, HTTP_PROXY: `http://127.0.0.1:${site.address().port}` },
+    close: () => { site.close(); site.closeAllConnections(); },
+  };
+}
+
 /** 开一个项目，选好文件夹。work 用来派活。 */
 export async function openProject(app, folder) {
   writeFileSync(join(app.home, "pick"), folder);
@@ -342,13 +385,17 @@ export function leftovers(folder) {
 
 // ---------- 动手时开本机的服务（见 src/sandbox.ts 的 openPorts） ----------
 
-/** 该行得通的：自己开一个服务，另一个程序去连。成了会说“服务通了”。 */
-export const TALK = `node -e 'require("http").createServer((q,r)=>{r.end("服务通了");setTimeout(()=>process.exit(),50)}).listen(3000)' & sleep 0.4; node -e 'fetch("http://localhost:3000").then(r=>r.text()).then(console.log)'; wait`;
+/** 该行得通的：自己开一个服务，另一个程序去连。Node 和 Python 各来一次，见 TALKED。 */
+export const TALKED = /服务通了[\s\S]*蟒蛇通了/;
+export const TALK = `node -e 'require("http").createServer((q,r)=>{r.end("服务通了");setTimeout(()=>process.exit(),50)}).listen(3000)' & sleep 0.4; node -e 'fetch("http://localhost:3000").then(r=>r.text()).then(console.log)'; wait
+python3 -c 'import socket; s=socket.create_server(("", 3001)); c,a=s.accept(); c.sendall("蟒蛇通了".encode()); c.close()' & sleep 0.5; python3 -c 'import socket; print(socket.create_connection(("localhost", 3001)).makefile(encoding="utf8").read())'; wait`;
 const dial = (port) => `node -e 'require("net").connect(${port},"127.0.0.1",()=>process.exit()).on("error",()=>process.exit(1))'`;
 /** 借着它往外闯，每一条都该失败。port 是外面的一个程序，pipe 是外面的一条管道。 */
 export const sneaks = (port, pipe) => ({
   像连自己的服务一样连外面: dial(port), 绕开管道去连: `env -u NODE_OPTIONS ${dial(port)}`,
   绕开管道去监听: `env -u NODE_OPTIONS node -e 'require("net").createServer().listen(0,"127.0.0.1",()=>process.exit()).on("error",()=>process.exit(1))'`,
+  用Python绕开管道去连: `python3 -I -c 'import socket; socket.create_connection(("127.0.0.1",${port}),3)'`, 用Python像连自己的服务一样连外面: `python3 -c 'import socket; socket.create_connection(("127.0.0.1",${port}),3)'`,
+  用Python绕开管道去监听: `python3 -I -c 'import socket; socket.create_server(("127.0.0.1",0))'`,
   连外面的管道: `curl -sS -m 3 --unix-socket ${pipe} http://x/`, 写到放管道的地方外面: 'echo x > "$(dirname "$JIANSHI_PORTS")-bad"',
 });
 /** 外面的一条管道，有谁连过来就数一次。 */

@@ -63,7 +63,7 @@ const { connect } = net.Socket.prototype;
 
 net.Socket.prototype.connect = function (...args) {
   const [options, done] = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args);
-  // “放开干活”时，上网要连渐识渐行的转接（见 gate.ts），那个端口是真的，不换。
+  // 能上网时，要连渐识渐行的转接（见 gate.ts），那个端口是真的，不换。
   if (options.path || !options.port || !LOCAL.has(options.host ?? "") || String(options.port) === process.env.JIANSHI_GATE) return connect.apply(this, args);
   const { port, host, lookup, family, localAddress, autoSelectFamily, ...rest } = options;
   if (fs.existsSync(pipeOf(port))) return connect.call(this, { ...rest, path: pipeOf(port) }, ...(done ? [done] : []));

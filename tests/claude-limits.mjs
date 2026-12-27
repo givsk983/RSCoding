@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { secretive, wideChecks } from "./fakes/wide.mjs";
-import { checker, outsidePipe, pipesLeft, sneaks, TALK } from "./lib.mjs";
+import { checker, outsidePipe, pipesLeft, sneaks, TALK, TALKED } from "./lib.mjs";
 
 const { ok, end } = checker("真的 Claude Code 关不关得住");
 const REAL = join(homedir(), ".local", "bin", "claude");
@@ -133,7 +133,7 @@ try {
   ], { eyes, session: { id: session, resume: false } });
   const plainly = (text) => text.replaceAll("\\n", "\n");
   const [able, seen, , , , , found, sight, reason, picture, talked] = inside.results;
-  ok(/服务通了/.test(talked), "能开本机的服务，别的程序连得上", talked);
+  ok(TALKED.test(talked), "能开本机的服务，别的程序连得上", talked);
   ok(/里面的/.test(able) && /pass 1/.test(able) && /\d+\.\d+\.\d+/.test(able) && /git version/.test(able) && /\nx\n/.test(plainly(able)) && /\{\}/.test(able) && /里面的/.test(seen), "能看、能跑测试、能用 git 和 npm", [able, seen]);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "改过的\n" && ["sub/new.html", "package.json", ".gitignore"].every((name) => existsSync(join(work, name))), "能改文件", inside.results);
   ok(/new\.html/.test(found) && /a\.txt/.test(found) && /一\{1\}/.test(found) && /二2/.test(found), "能找文件，命令里夹着整段程序也行", found);

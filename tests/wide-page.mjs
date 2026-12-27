@@ -35,7 +35,7 @@ try {
   await run(`${SWITCH}.click()`);
   await until('document.querySelector("dialog[open]")');
   const told = await text("dialog");
-  ok(["放开了什么", "坏处", "还锁着什么", "现在做不到的", "传出去", "别开", "点“采用”才进项目", "预览和“打开项目”照旧不能上网", "安卓 app 能写，还打包不了"].every((words) => told.includes(words)), "打开前说清楚放开了什么、坏处、还锁着什么、做不到什么", told);
+  ok(["放开了什么", "坏处", "还锁着什么", "现在做不到的", "传出去", "别开", "点“采用”才进项目", "能打包安卓 app", "Go 语言的依赖下载不了"].every((words) => told.includes(words)) && !told.includes("照旧不能上网"), "打开前说清楚放开了什么、坏处、还锁着什么、做不到什么", told);
   ok(await run(`return ${SWITCH}.checked`) === false && !await wide(), "没点确认，就没有打开");
   await click("取消", "dialog");
   await until('!document.querySelector("dialog")');

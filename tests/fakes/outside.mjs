@@ -71,12 +71,13 @@ export async function openSite({ near = 0 } = {}) {
     if (found) return void res.end(Buffer.isBuffer(found) ? found : JSON.stringify(found));
     res.end("外面的网站");
   };
-  const servers = [createServer(answer), createSafe(certify(["DNS:site.test"]), answer)];
+  const paper = certify(["DNS:site.test"]);
+  const servers = [createServer(answer), createSafe(paper, answer)];
   for (const server of servers) await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const [plain, safe] = servers.map((server) => server.address().port);
   const ports = { 80: plain, 443: safe };
   return {
-    visits, shelf, ports, env: { CHECK_OUTSIDE: JSON.stringify(ports), NODE_OPTIONS: `--import=${encodeURI(`file://${import.meta.filename}`)}` },
+    visits, shelf, ports, cert: String(paper.cert), env: { CHECK_OUTSIDE: JSON.stringify(ports), NODE_OPTIONS: `--import=${encodeURI(`file://${import.meta.filename}`)}` },
     close: () => { for (const server of servers) { server.close(); server.closeAllConnections(); } },
   };
 }

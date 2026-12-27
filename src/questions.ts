@@ -33,9 +33,9 @@ export function takeQuestion(text: string): { rest: string; question?: Question 
 
 /** 写给动手的 AI 的要装依赖的方法。 */
 export const installGuide = `要装依赖：
-你自己装不了，由应用来装。installed 不是 true，又真的用得上时（要跑的检查、构建、打开网页要用依赖，或者你往 package.json 里加了依赖），停下来让它装。写法是最后一条回复的末尾单独写一行${INSTALL}，后面跟一句话，用大白话说清楚为什么要装：
+你自己装不了，由应用来装。installed 不是 true，又真的用得上时（要跑的检查、构建、打开网页要用依赖，或者你往 package.json、requirements.txt 里加了依赖），停下来让它装。写法是最后一条回复的末尾单独写一行${INSTALL}，后面跟一句话，用大白话说清楚为什么要装：
 ${INSTALL}要先装好，才能跑项目自带的检查。
-- 要加依赖的，先把 package.json 写好再停；不用依赖也能做的，先做完，尽量只停一次。
+- 要加依赖的，先把 package.json 或者 requirements.txt 写好再停；不用依赖也能做的，先做完，尽量只停一次。
 - 用不上依赖的事（例如只改文字），不要停。
 - 应用会替你装，用户没有提前答应的，会先问他。装好后你接着做，那时 installed 是 true。
 - trouble：如果有，是没装成的原因。你写错的就改好，再停下来装一次；不是你能改的，就换个办法检查，在总结里如实说明。

@@ -90,9 +90,17 @@ ok(/^403/.test(await get("http://swap.test/")), "下一次又查又确认");
 ok(/^502/.test(await get("http://nowhere.test/")) && sites.includes("nowhere.test"), "没有的网站，照实说连不上；去查过，也记下", sites);
 const odd = await Promise.all(["site.test", "x@127.0.0.1:443", "site.test:443/../x", "/", "http://127.0.0.1:80", "site.test:80@127.0.0.1:80", ":80", "site.test:99999", "%31%32%37.0.0.1:80", "site.test:80\t127.0.0.1:80"].map((place) => tunnel(place)));
 ok(odd.every((text) => !/^HTTP\/1.1 200/.test(text)) && !knocks, "怪写法都不认", odd.map((text) => text.slice(0, 30)));
-const direct = await Promise.all([get("/"), get("/api/state", { Host: "site.test" }), get(`ftp://site.test/`), get("https://site.test/")]);
+const direct = await Promise.all([get("/"), get("/api/state", { Host: "site.test" }), get(`ftp://site.test/`), get("file:///etc/hosts")]);
 ok(direct.every((text) => /^400/.test(text)), "直接当网站打开它，什么都没有", direct);
 ok(new Set(sites).size === sites.length, "同一个网站只记一次", sites);
+// https 的整个网址交过来（axios 这样做）：由转接去连，证书照样核对，本机照样不连
+ok(/^502 连不上/.test(await get("https://site.test/")), "https 的，证书不对就不连");
+const trusted = tls.getCACertificates("default");
+tls.setDefaultCACertificates([...trusted, site.cert]);
+ok(await get("https://site.test/") === "200 外面的网站", "https 的网址整个交过来，也连得上");
+tls.setDefaultCACertificates(trusted);
+const inner = await Promise.all([`https://127.0.0.1:${P}/`, "https://127.0.0.1/", "https://local.test/", "https://[::1]/", `https://site.test:${P}/`].map((url) => get(url)));
+ok(inner.every((text) => /^403/.test(text)) && !knocks, "https 的也连不到这台电脑", inner);
 
 // 一次连太多不同的网站，就不让再连了，名单不会被刷到记不全
 const crowd = [];
@@ -141,6 +149,18 @@ dialed.length = 0;
 site.ports[443] = book.address().port; // 这时直接去连 1.1.1.1
 const clash = await get("http://clash.test/");
 ok(/^502/.test(clash) && dialed[0] === "1.1.1.1:443" && !dialed.some((place) => place.startsWith("198.18.")), "解析出来的是假地址时，另外去问真的，不连假的", [clash, dialed]);
+
+// ---------- 断网，但端口还占着 ----------
+const mute = await openGate(new AbortController().signal, () => {});
+const hanging = get("http://site.test/slow", {}, mute);
+await new Promise((resolve) => setTimeout(resolve, 200));
+mute.cut();
+ok(/开头（断了）|连不上/.test(await hanging) && /连不上/.test(await get("http://site.test/", {}, mute)), "断网以后，正连着的断了，再连也不行");
+const squat = createServer();
+const taken = await new Promise((resolve) => squat.once("error", ({ code }) => resolve(code)).listen(mute.port, "127.0.0.1", () => resolve("被占了")));
+ok(taken === "EADDRINUSE", "端口没有让出来，别的程序占不了", taken);
+mute.close();
+ok(/连不上 ECONNREFUSED/.test(await get("http://site.test/", {}, mute)), "关掉以后才让出来");
 
 // ---------- 马上断 ----------
 const slow = get("http://site.test/slow");

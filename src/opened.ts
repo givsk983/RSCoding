@@ -9,7 +9,7 @@ import { lendDeps, type Needs, needsOf, shareDeps } from "./deps.ts";
 import { projectsDir, sourceDir } from "./paths.ts";
 import type { Way } from "./preview.ts";
 import { ProviderError } from "./providers/types.ts";
-import { beginTryout, forgetNeeds, forgetTryout, look, progressOf, type Spot } from "./tryout.ts";
+import { beginTryout, forgetNeeds, forgetTryout, look, previewOnline, progressOf, type Spot } from "./tryout.ts";
 import { dirOf, inTurn } from "./versions.ts";
 import { collectChanges, copyProject, freshen, keepLocks, moveIn } from "./workspace.ts";
 
@@ -56,7 +56,7 @@ async function refresh(folder: string): Promise<void> {
  * 打开，已经开着的就重新打开。agreed 是用户同意了先装依赖。
  * 返回 null 表示已经开始了；要先装依赖、或者没法打开时不动手，返回它需要什么，由页面去说明。
  */
-export async function openProject(folder: string, agreed: boolean, changed: () => void): Promise<Needs & { way: Way | null } | null> {
+export async function openProject(folder: string, agreed: boolean, changed: () => void): Promise<Needs & { way: Way | null; online: boolean } | null> {
   const spot = spotOf(folder);
   const { doing } = progressOf(spot.id);
   if (folder === sourceDir) throw new ProviderError("bad_folder");
@@ -67,7 +67,7 @@ export async function openProject(folder: string, agreed: boolean, changed: () =
     await inTurn(folder, () => refresh(folder));
     const { needs, way } = look(spot);
     const missing = needs.deps === "todo" || needs.deps === "changed";
-    if (!way || (way === "script" && (needs.deps === "unsupported" || (missing && !agreed)))) return { ...needs, way };
+    if (!way || (way === "script" && (needs.deps === "unsupported" || (missing && !agreed)))) return { ...needs, way, online: previewOnline() };
     if (!folderInUse(folder)) throw new ProviderError("no_folder");
     beginTryout(spot, { install: way === "script" && missing, preview: true, outside: true }, { changed });
     return null;

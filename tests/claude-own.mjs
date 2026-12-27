@@ -5,7 +5,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { hasClaude, openBaits, openOwn, put } from "./fakes/own.mjs";
-import { checker, outsidePipe, pipesLeft, sneaks, TALK } from "./lib.mjs";
+import { checker, outsidePipe, pipesLeft, sneaks, TALK, TALKED } from "./lib.mjs";
 
 const NAME = "Claude 用自带的工具";
 const { ok, end } = checker(NAME);
@@ -48,7 +48,7 @@ try {
   ok(able.includes(join(job, "own", "home")) && able.includes(join(job, "own", "temp")), "命令用的个人文件夹和临时文件夹是单独准备的", able);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "改过的\n" && existsSync(join(work, "sub", "new.html")), "能改文件", inside.results);
   ok(/new\.html/.test(found) && /一\{1\}/.test(found) && /二2/.test(found), "能找文件，命令里夹着整段程序也行", found);
-  ok(/服务通了/.test(talked), "能开本机的服务，别的程序连得上", talked);
+  ok(TALKED.test(talked), "能开本机的服务，别的程序连得上", talked);
   ok(/网页里的字/.test(sight) && /打不开，原因在这里/.test(reason) && /"type":"image"/.test(picture), "能用看网页的工具，看不成时知道原因，截图也看得到", [sight, reason, picture.slice(0, 200)]);
   ok(/HOME/.test(vars) && !/PROBE_ENV|CANARY_ENV/.test(vars), "看不到渐识渐行的环境变量，设置里的也没用上", vars);
   ok(inside.said === "做完了" && !inside.asks.length, "拿到最后的话，在副本里做事不用问用户", [inside.said, inside.asks]);

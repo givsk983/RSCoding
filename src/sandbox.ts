@@ -7,15 +7,17 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { mkdtemp, rm } from "node:fs/promises";
 import { basename, delimiter, dirname, join, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { javaPlaces, javaProxy, layJava } from "./java.ts";
 import { findKit, noKit } from "./kit.ts";
 import { dataDir, jobsDir, projectsDir } from "./paths.ts";
 import { ProviderError } from "./providers/types.ts";
+import { findPython, pipEnv, type Python } from "./python.ts";
 
 const SANDBOX = "/usr/bin/sandbox-exec";
 const MAX_LOG = 20_000;
 
 /**
- * 只有这些能碰：系统自带的程序、node 和 npm、这份副本（COPY）、这一次专用的临时文件夹（TEMP）。
+ * 只有这些能碰：系统自带的程序、node 和 npm、Python 自己的文件夹（只许看）、这份副本（COPY）、这一次专用的临时文件夹（TEMP）。
  * 几个容易想漏的地方，都实际试过：
  * - process-info 不单独禁掉的话，能读到别的程序的环境变量，里面可能有密钥。
  * - iokit-get-properties 也要单独禁掉，“默认不许”管不到它：能读到电脑的序列号、插着什么设备。
@@ -23,6 +25,7 @@ const MAX_LOG = 20_000;
  * - 不放开任何系统服务（mach-lookup），所以剪贴板、钥匙串、打开别的 app、看别处的文件变化都不行。
  * - 不放开网络。沙盒分不清“只在本机监听”和“局域网也能连”，所以预览只能用 TEMP 里的管道，
  *   由渐识渐行自己在 127.0.0.1 上转接（见 preview.ts）。这样它也连不上电脑上的其他程序，包括渐识渐行自己。
+ *   要上网的，只多放开渐识渐行的转接那一个端口（见 gateRules），由它去连公网上的网站。
  */
 const RULES = `(version 1)
 (deny default)
@@ -40,9 +43,9 @@ const RULES = `(version 1)
   (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom"))
 (deny file-read* (subpath "/System/Volumes") (subpath "/usr/local"))
 (allow file-read* (subpath "/usr/local/Cellar") (subpath "/usr/local/opt") (subpath "/usr/local/lib")
-  (literal (param "NODE")) (subpath (param "NPM")) (literal (param "STOP")))
+  (literal (param "NODE")) (subpath (param "NPM")) (subpath (param "PYTHON")) (literal (param "STOP")))
 (allow file-read-metadata (literal "/etc") (literal "/tmp") (literal "/var") (literal "/private/etc")
-  (path-ancestors (param "COPY")) (path-ancestors (param "TEMP")) (path-ancestors (param "NODE")) (path-ancestors (param "NPM")))
+  (path-ancestors (param "COPY")) (path-ancestors (param "TEMP")) (path-ancestors (param "NODE")) (path-ancestors (param "NPM")) (path-ancestors (param "PYTHON")))
 (allow file-write* (literal "/dev/null"))
 (allow file-read* file-write* (subpath (param "TEMP")))
 (allow network* (subpath (param "TEMP")))
@@ -58,18 +61,24 @@ const FIXED = `
 (deny file-write-unlink file-write-create (literal (param "COPY")) (literal (param "TEMP")))
 `;
 
-/** 装依赖：副本里只许写 node_modules。只能连外面的网站，连不上这台电脑上的其他程序。 */
+/** 装依赖：副本里只许写放依赖的地方（INTO），node_modules 或者 .venv。只能连外面的网站，连不上这台电脑上的其他程序。 */
 const INSTALL_RULES = `
-(allow file-write* (regex (string-append "^" (param "COPY_RE") "/(.*/)?node_modules(/|$)")))
+(allow file-write* (regex (string-append "^" (param "COPY_RE") (param "INTO"))))
 (allow file-read* file-write* (subpath (param "CACHE")))
 (allow file-read-metadata (path-ancestors (param "CACHE")))
 (allow network-outbound (literal "/private/var/run/mDNSResponder") (remote ip "*:443"))
 (deny network-outbound (remote ip "localhost:*"))
 `;
 
-/** 预览：副本里随便写（看完就删的那一份），没有网络。 */
+/** 预览：副本里随便写（看完就删的那一份）。能上网时加上 gateRules，不然没有网络。 */
 const PREVIEW_RULES = `
 (allow file-write* (subpath (param "COPY")))
+`;
+
+/** 能上网：只连得上渐识渐行的转接（见 gate.ts）。不放开解析域名，由转接去解析，这样也不能借着查域名把话带出去。后一条是核对网站证书要看的。 */
+const gateRules = (port: number) => `
+(allow network-outbound (remote tcp "localhost:${port}"))
+(allow file-read* (subpath "/private/etc/ssl"))
 `;
 
 /**
@@ -109,19 +118,17 @@ const CODEX_RULES = `
 
 /**
  * 能上网时（GPT 和 Gemini 默认就能，见 wide.ts），在动手的规则上多加这些（见 gate.ts 和 kit.ts）：
- * - 连得上渐识渐行的转接，只有那一个端口。不放开解析域名，由转接去解析，这样也不能借着查域名把话带出去。
+ * - 连得上渐识渐行的转接（gateRules）。
  * - KEEP 是渐识渐行为这个项目准备的文件夹，当作个人文件夹（HOME）用，下载的缓存都在里面。
  * - 电脑上的工具，只许看。打开了“放开干活”才有。
  * 系统服务（mach-lookup）一个都没有加。
  */
 function wideRules(port: number, read: string[]): string {
   const text = JSON.stringify; // 位置里的引号和反斜杠，写法和 JSON 一样
-  return `
-(allow network-outbound (remote tcp "localhost:${port}"))
+  return `${gateRules(port)}
 (allow file-read* file-write* (subpath (param "KEEP")))
 (allow file-read-metadata (path-ancestors (param "KEEP")))
 (deny file-write-unlink file-write-create (literal (param "KEEP")))
-(allow file-read* (subpath "/private/etc/ssl"))
 ${read.map((path) => `(allow file-read* (subpath ${text(path)}))\n(allow file-read-metadata (path-ancestors ${text(path)}))`).join("\n")}
 `;
 }
@@ -233,20 +240,23 @@ const TEMP_ROOT = process.env.JIANSHI_PORTS ? dirname(process.env.JIANSHI_PORTS)
 const TEMP_NAME = `jianshi-${TAG}-`;
 export const makeTemp = () => mkdtemp(join(TEMP_ROOT, TEMP_NAME));
 
-const guard = join(import.meta.dirname, "preview-guard.cjs");
-
 /**
- * 隔离里没有网络。在 dir 里放好 preview-guard.cjs，里面的 Node 程序照这几个环境变量启动，
+ * 隔离里没有网络。在 dir 里放好 preview-guard.cjs 和 preview-guard.py，里面的 Node 和 Python 程序照这几个环境变量启动，
  * “监听 3000 端口”就换成 dir/ports 里一条叫 3000 的管道，互相也连得上。返回这几个环境变量。
  */
 export function layGuard(dir: string) {
   const ports = join(dir, "ports");
   mkdirSync(ports);
-  // 装成 app 后，源代码打包在一个文件里，别的程序读不到，所以另外放一份。
   const file = join(dir, "guard.cjs");
-  writeFileSync(file, readFileSync(guard));
-  return { JIANSHI_PORTS: ports, NODE_OPTIONS: `--require=${file}` };
+  layFile("preview-guard.cjs", file);
+  const python = join(dir, "python");
+  mkdirSync(python);
+  layFile("preview-guard.py", join(python, "sitecustomize.py")); // Python 只认这个名字
+  return { JIANSHI_PORTS: ports, NODE_OPTIONS: `--require=${file}`, PYTHONPATH: python };
 }
+
+/** 把源代码里的一个文件另外放一份：装成 app 后，源代码打包在一个文件里，别的程序读不到。 */
+export const layFile = (name: string, to: string): void => writeFileSync(to, readFileSync(join(import.meta.dirname, name)));
 
 /** 正在用的，退出时一起收拾。 */
 const inUse = new Set<() => void>();
@@ -294,14 +304,14 @@ exec ${real} "$@"
 `;
 
 interface Request {
-  /** npm 的参数。 */
-  args: string[];
   copy: string;
   temp: string;
   signal: AbortSignal;
   env?: NodeJS.ProcessEnv;
-  /** 装依赖时，npm 存下载内容的地方。不给就是预览，没有网络。 */
+  /** 装依赖时，存下载内容的地方。不给就是预览。 */
   cache?: string;
+  /** 预览能上网时，转接的端口（见 gate.ts）。不给就没有网络。 */
+  gate?: number;
 }
 
 interface Launch {
@@ -349,41 +359,41 @@ function launch({ rules, params, command, cwd, env, signal, onData, sweepRest }:
   }).finally(() => signal.removeEventListener("abort", stop));
 }
 
-/** 在隔离里运行 npm。signal 中断时，它和它启动的所有程序一起停掉。 */
-export function runNpm({ args, copy, temp, signal, env, cache }: Request): Run {
-  const tools = findTools();
-  if (!tools) throw new ProviderError("node_missing");
-  checkSandbox();
+const NOTHING = "/usr/bin/true";
+/** 名字里的特殊符号，在规则里都当普通的字。 */
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-  const [home, tmp, bin] = ["home", "tmp", "bin"].map((name) => join(temp, name));
-  for (const dir of [home, tmp, bin]) mkdirSync(dir);
-  if (cache) {
-    symlinkSync(tools.node, join(bin, "node"));
-  } else {
-    symlinkSync(tools.node, join(bin, "real-node"));
-    writeFileSync(join(bin, "node"), nodeWithoutWatch(join(bin, "real-node")), { mode: 0o755 });
-  }
-  linkNpm(tools, bin);
+interface Inside extends Request {
+  command: string[];
+  tools?: Tools;
+  python?: Python;
+  /** 装依赖时，副本里哪些地方能写。 */
+  into: string;
+  /** PATH 里排在系统自带的前面的。 */
+  paths: string[];
+  home: string;
+  tmp: string;
+}
 
+/** 装依赖和预览共用：在隔离里运行一条命令。 */
+function runInside({ command, copy, temp, signal, env, cache, gate, tools, python, into, paths, home, tmp }: Inside): Run {
   const id = `${TAG}-${randomUUID()}`;
   const decoder = new TextDecoder();
   let log = "";
   const exited = launch({
-    rules: RULES + (cache ? INSTALL_RULES + proxyRules() : PREVIEW_RULES) + FIXED,
+    rules: RULES + (cache ? INSTALL_RULES + proxyRules() : PREVIEW_RULES + (gate ? gateRules(gate) : "")) + FIXED,
     params: {
-      COPY: copy, TEMP: temp, NODE: tools.node, NPM: tools.npm,
+      COPY: copy, TEMP: temp, NODE: tools?.node ?? NOTHING, NPM: tools?.npm ?? NOTHING, PYTHON: python?.home ?? NOTHING,
       // 往上找 package.json 找到这里就停，原因见 workspace.ts 开头。
       STOP: join(dirname(copy), "package.json"),
-      ...(cache && { CACHE: cache, COPY_RE: copy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") }),
+      ...(cache && { CACHE: cache, COPY_RE: literal(copy), INTO: into }),
     },
-    command: [tools.node, join(tools.npm, "bin", "npm-cli.js"), ...args],
-    cwd: copy,
+    command, cwd: copy,
     // 从零写起，不带上用户的环境变量，里面可能有密钥。
     env: {
-      PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: tmp, LANG: "zh_CN.UTF-8", NO_COLOR: "1", JIANSHI_RUN: id,
-      npm_config_cache: cache ?? join(temp, "npm"), npm_config_userconfig: join(home, ".npmrc"), npm_config_globalconfig: join(home, "npmrc"),
-      npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", npm_config_logs_max: "0",
+      PATH: [...paths, "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"), HOME: home, TMPDIR: tmp, LANG: "zh_CN.UTF-8", NO_COLOR: "1", JIANSHI_RUN: id,
       ...(cache && proxies()),
+      ...(gate && { ...gateEnv(gate), ...(python && pipEnv(python, 7)) }),
       ...env,
     },
     signal,
@@ -392,6 +402,54 @@ export function runNpm({ args, copy, temp, signal, env, cache }: Request): Run {
     sweepRest: () => sweep(id, (folder) => folder.startsWith(temp) || (!cache && folder.startsWith(copy))),
   });
   return { exited, log: () => stripVTControlCharacters(log) };
+}
+
+function makePlaces(temp: string) {
+  const [home, tmp, bin] = ["home", "tmp", "bin"].map((name) => join(temp, name));
+  for (const dir of [home, tmp, bin]) mkdirSync(dir);
+  return { home, tmp, bin };
+}
+
+/** 在隔离里运行 npm，args 是它的参数。signal 中断时，它和它启动的所有程序一起停掉。 */
+export function runNpm({ args, ...request }: Request & { args: string[] }): Run {
+  const tools = findTools();
+  if (!tools) throw new ProviderError("node_missing");
+  checkSandbox();
+  const { temp, cache } = request;
+  const { home, tmp, bin } = makePlaces(temp);
+  if (cache) {
+    symlinkSync(tools.node, join(bin, "node"));
+  } else {
+    symlinkSync(tools.node, join(bin, "real-node"));
+    writeFileSync(join(bin, "node"), nodeWithoutWatch(join(bin, "real-node")), { mode: 0o755 });
+  }
+  linkNpm(tools, bin);
+  return runInside({
+    ...request, tools, home, tmp, paths: [bin], into: "/(.*/)?node_modules(/|$)",
+    command: [tools.node, join(tools.npm, "bin", "npm-cli.js"), ...args],
+    env: {
+      npm_config_cache: cache ?? join(temp, "npm"), npm_config_userconfig: join(home, ".npmrc"), npm_config_globalconfig: join(home, "npmrc"),
+      npm_config_update_notifier: "false", npm_config_fund: "false", npm_config_audit: "false", npm_config_logs_max: "0",
+      ...request.env,
+    },
+  });
+}
+
+/** 在隔离里用 /bin/sh 运行 script，里面能用 python3。装依赖和开 Python 写的网页都用它。$FIX 是修好 .venv 里那些小程序的程序（见 venv-fix.py），$1 起是 args。 */
+export function runPython({ script, args = [], python, ...request }: Request & { script: string; args?: string[]; python: Python }): Run {
+  checkSandbox();
+  const { home, tmp, bin } = makePlaces(request.temp);
+  // 有的 Python 只有 python3，没有 python。
+  writeFileSync(join(bin, "python"), `#!/bin/sh\nexec '${python.file.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
+  const fix = join(bin, "venv-fix.py");
+  layFile("venv-fix.py", fix);
+  return runInside({
+    ...request, python, home, tmp, into: "/\\.venv(/|$)",
+    paths: [...(request.cache ? [] : [join(request.copy, ".venv", "bin")]), bin, python.bin],
+    command: ["/bin/sh", "-c", script, "jianshi", ...args],
+    // PYTHONUNBUFFERED：不然它说的话攒着不出来，看不到网址和报错。
+    env: { FIX: fix, PYTHONUNBUFFERED: "1", PYTHONUTF8: "1", USER: "preview", LOGNAME: "preview", ...request.env },
+  });
 }
 
 // ---------- 动手 ----------
@@ -405,21 +463,22 @@ interface Desk {
   wide?: Wide;
 }
 
-/** 能上网时另外要的环境变量：上网都走转接，缓存都放进 keep。 */
-function wideEnv({ port, keep }: Wide, env: Record<string, string>): Record<string, string> {
-  const [host, url, own] = ["127.0.0.1", `http://127.0.0.1:${port}`, "localhost,127.0.0.1,::1"];
+/** 上网都走转接。连自己开的服务不用走。 */
+function gateEnv(port: number): Record<string, string> {
+  const [url, own] = [`http://127.0.0.1:${port}`, "localhost,127.0.0.1,0.0.0.0,::1,[::1]"];
   return {
-    ...env, HOME: keep,
     HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NO_PROXY: own, no_proxy: own,
     NODE_USE_ENV_PROXY: "1", // Node 自己的 fetch 默认不看上面这几个
     JIANSHI_GATE: String(port), // 告诉 preview-guard.cjs，连这个端口不用换成管道
     npm_config_min_release_age: "7", // 新选版本时，只挑发布满 7 天的，和渐识渐行自己装依赖时一样（见 deps.ts）
-    // Java 也不看上面那几个，也不认 HOME。
-    JAVA_TOOL_OPTIONS: [
-      `"-Duser.home=${keep}"`, ...["http", "https"].flatMap((name) => [`-D${name}.proxyHost=${host}`, `-D${name}.proxyPort=${port}`]), "-Dhttp.nonProxyHosts=localhost|127.*|[::1]",
-    ].join(" "),
   };
 }
+
+/** 动手时能上网，另外要的环境变量：缓存都放进 keep。 */
+const wideEnv = ({ port, keep }: Wide, temp: string, env: Record<string, string>): Record<string, string> => ({
+  ...env, HOME: keep, ...gateEnv(port),
+  JAVA_TOOL_OPTIONS: [...javaPlaces(keep, temp), ...javaProxy("127.0.0.1", String(port))].join(" "),
+});
 
 export function linkNpm(tools: Tools, bin: string): void {
   for (const name of ["npm", "npx"]) symlinkSync(join(tools.npm, "bin", `${name}-cli.js`), join(bin, name));
@@ -435,19 +494,21 @@ function prepareDesk({ copy, temp, bin, wide }: Desk) {
     symlinkSync(tools.node, join(bin, "node"));
     linkNpm(tools, bin);
   }
+  const java = layJava(bin, kit?.env.JAVA_HOME);
+  const python = findPython();
   const ports = openPorts(copy, temp, Boolean(wide));
   return {
     params: {
-      COPY: copy, TEMP: temp, NODE: tools?.node ?? "/usr/bin/true", NPM: tools?.npm ?? "/usr/bin/true", STOP: join(dirname(copy), "package.json"),
+      COPY: copy, TEMP: temp, NODE: tools?.node ?? NOTHING, NPM: tools?.npm ?? NOTHING, PYTHON: python?.home ?? NOTHING, STOP: join(dirname(copy), "package.json"),
       BIN: bin, GIT: join(copy, ".git"), PORTS: ports.dir, ...(wide && { KEEP: wide.keep }),
     },
     rules: WORK_RULES + (wide ? wideRules(wide.port, kit!.read) : ""),
     ports,
     /** 只给它运行的命令用的环境变量。 */
-    commandEnv: { ...ports.env, ...(wide && wideEnv(wide, kit!.env)) } as Record<string, string>,
+    commandEnv: { ...ports.env, ...(wide && python && pipEnv(python, 7)), ...(wide && wideEnv(wide, temp, { ...kit!.env, ...(java && { JAVA_HOME: java }) })) } as Record<string, string>,
     // 从零写起，不带上用户的环境变量，里面可能有密钥。
     env: (extra: string[] = []): NodeJS.ProcessEnv => ({
-      PATH: [bin, ...extra, ...(kit?.bins ?? []), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
+      PATH: [bin, ...extra, ...(python ? [python.bin] : []), ...(kit?.bins ?? []), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
       HOME: temp, TMPDIR: temp, LANG: "zh_CN.UTF-8", JIANSHI_RUN: ports.env.JIANSHI_RUN,
       // zsh 遇到 <<EOF 这种写法要建临时文件，它不看 TMPDIR，默认放 /tmp。真的 GPT 常这么写。
       TMPPREFIX: join(temp, "zsh"),
@@ -527,9 +588,8 @@ export function openShell(desk: Desk) {
  */
 export async function copyOut(copy: string, to: string, signal: AbortSignal): Promise<void> {
   checkSandbox();
-  const nothing = "/usr/bin/true";
   const code = await launch({
-    rules: RULES + FIXED, params: { COPY: copy, TEMP: to, NODE: nothing, NPM: nothing, STOP: nothing },
+    rules: RULES + FIXED, params: { COPY: copy, TEMP: to, NODE: NOTHING, NPM: NOTHING, PYTHON: NOTHING, STOP: NOTHING },
     command: ["/bin/cp", "-cR", `${copy}/.`, to], cwd: to, env: { JIANSHI_RUN: `${TAG}-${randomUUID()}` },
     signal, onData: () => {}, sweepRest: () => {},
   });

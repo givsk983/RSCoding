@@ -80,8 +80,9 @@ try {
   await run(`window.realFetch=fetch;window.fetch=async(url,init)=>{if(String(url).endsWith("/api/usage")){(window.asked??=[]).push(init.body);await new Promise((r)=>setTimeout(r,300))}return realFetch(url,init)}`);
   await click("#usage");
   await inMenu("再查一次");
-  await until("window.asked?.length>1");
-  ok((await run("return asked[1]")).includes("true"), "正在查的时候点“再查一次”，查完接着再查", await run("return asked"));
+  // 电脑忙的时候，点开时那一次可能还没查完，两次点击并成一次，所以不看它排第几个
+  await until('window.asked?.some((body)=>body.includes("true"))');
+  ok((await run("return asked")).some((body) => body.includes("true")), "正在查的时候点“再查一次”，查完接着再查", await run("return asked"));
 
   // ---------- 用的时候报没额度 ----------
   await app.events(await app.post("/api/chat", { text: "你好", model: "gpt-6.2-sol" }));

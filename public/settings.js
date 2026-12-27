@@ -81,6 +81,10 @@ export function showSettings({ state, signIn, signOut }) {
         state.online[provider] = on;
       }));
     }),
+    settingRow(s.preview, s.previewNote, toggle(s.preview, state.previewOnline, async (on) => {
+      await api("/api/preview/online", { on });
+      state.previewOnline = on;
+    })),
     el("h3", "", s.data),
     settingRow(s.where, [s.whereNote, el("code", "", state.dataDir)], open),
     error,

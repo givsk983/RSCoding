@@ -63,7 +63,7 @@ ok(readFileSync(join(two.dir, "work", "got.txt"), "utf8") === "外面的网站" 
 ok(/外面的网站\n1/.test(three.job().turns[0].summary.replaceAll("外面的网站1", "外面的网站\n1")) && three.job().sites[0]?.host === "site.test", "Gemini 能上网；同一个项目，之前下载的还在", three.job().turns);
 ok(last().config.tools.join() === "search_web" && last().system.includes("search_web 能搜索网页"), "Gemini 多一个搜索");
 
-// ---------- 自己装依赖，预览照旧不能上网 ----------
+// ---------- 自己装依赖，预览直接用 ----------
 const tgz = pack(join(app.home, "造包", "p"), "hello", { "index.js": "module.exports='包里来的'" }, { scripts: { postinstall: "echo 1 > ran.txt" } });
 const { readFileSync: read } = await import("node:fs");
 site.shelf["hello/-/hello-1.0.0.tgz"] = read(join(app.home, "造包", "p", "vendor", "hello.tgz"));
@@ -73,7 +73,7 @@ const deps = await work(`w("server.js",${JSON.stringify(server)});w(".gitignore"
 ok(deps.job().tryout.deps === "done" && deps.job().tryout.way === "script" && existsSync(join(deps.dir, "work", "node_modules", "hello", "index.js")), "它自己装好的依赖，应用认得，不用再问", [deps.job().tryout, lines("seen.jsonl").at(-1).text]);
 ok(!deps.job().changes.some(({ path }) => path.includes("node_modules")) && ["package.json", "package-lock.json"].every((name) => deps.job().changes.some(({ path }) => path === name)), "改动里有锁文件，没有装的东西", deps.job().changes);
 const url = await deps.preview();
-ok(typeof url === "string" && /包里来的不通/.test(await (await fetch(url)).text()), "预览开得起来，里面照旧不能上网", url);
+ok(typeof url === "string" && /包里来的通了/.test(await (await fetch(url)).text()), "预览开得起来，不用再装", url);
 await deps.act("close");
 const half = await work(`w("package.json",JSON.stringify({name:"x",scripts:{dev:"node server.js"},dependencies:{hello:"1.0.0"}}));w("server.js","1");w(".gitignore","node_modules\\n");fs.mkdirSync("node_modules/hello",{recursive:true})`);
 ok(half.job().tryout.deps === "todo", "没装全的不算装好", half.job().tryout);

@@ -97,7 +97,7 @@ const results = await Promise.all([
   why(edit("package-lock.json", 'o.packages["node_modules/greet"].resolved="git+ssh://git@github.com/a/b.git#1"')),
 ]);
 ok(results.join() === "unsupported git,unsupported pnpm,unsupported git", "用别的工具、要用 git 的", results);
-ok(await why('rm("package.json");w("requirements.txt","x")') === "unsupported Python", "别的语言");
+ok(await why('rm("package.json");w("go.mod","x")') === "unsupported Go", "别的语言");
 ok((await attempt('rm("package-lock.json");w("yarn.lock","x")')).error === "deps_unsupported", "不支持的不会硬装");
 ok(await why(edit("package.json", "delete o.dependencies")) === "none undefined", "不用依赖的就不用装");
 

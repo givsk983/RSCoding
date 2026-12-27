@@ -1,8 +1,9 @@
-// 动手的 AI 上网用的转接（GPT 和 Gemini 默认能上网，见 wide.ts）：隔离里只连得上它这一个端口，要上网都得经过这里（规则见 sandbox.ts）。
+// 上网用的转接，动手的 AI（GPT 和 Gemini 默认能上网，见 wide.ts）、预览和打开项目（见 preview.ts）都用它：
+// 隔离里只连得上它这一个端口，要上网都得经过这里（规则见 sandbox.ts）。
 // 它只肯连公网的 80 和 443。这台电脑上的程序（包括渐识渐行自己的后台）、局域网里的设备，一律不连：
 // 命令行程序可以随便伪造 Host 和 Origin，连得上后台，就能读聊天记录、替用户点“采用”。
 // 域名由这里自己解析，每个地址都确认是公网的，再连到刚才确认过的那个地址。不能只查名字：一个域名可以前一秒指向公网，后一秒指向本机。
-// 改动这里之后要跑 node tests/run.mjs gate wide codex-limits gemini-limits claude-limits。
+// 改动这里之后要跑 node tests/run.mjs gate preview-online wide codex-limits gemini-limits claude-limits。
 import { lookup } from "node:dns/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { type AddressInfo, BlockList, connect, isIP, isIPv6, type Socket } from "node:net";
@@ -167,7 +168,9 @@ const WHY = {
 export interface Gate {
   /** 隔离里只放开这个端口。 */
   port: number;
-  /** 马上断开全部连接，之后也连不上了。 */
+  /** 马上断网，但端口还占着。里面的程序还在运行时用它：端口让出来，被这台电脑上别的程序用上，隔离里就连得上那个程序了。 */
+  cut: () => void;
+  /** 马上断开全部连接，端口也让出来。要等里面的程序都停了。 */
   close: () => void;
 }
 
@@ -222,11 +225,16 @@ export async function openGate(signal: AbortSignal, onSite: (host: string, refus
     throw failure ?? new Error("closed");
   };
 
-  /** 平常的 http 网址。网页让它转去别处的，里面的程序会重新来连，那时再查一遍。 */
+  /**
+   * 整个网址交过来的。网页让它转去别处的，里面的程序会重新来连，那时再查一遍。
+   * https 的本来该要一条直通的线，但有的程序（例如 axios）也这样整个交过来，就由这里去连，证书照样核对。
+   */
   const pass = async (req: IncomingMessage, res: ServerResponse) => {
     const url = URL.parse(req.url ?? "");
-    if (url?.protocol !== "http:") return void res.writeHead(400).end();
-    const socket = await open(url);
+    if (url?.protocol !== "http:" && url?.protocol !== "https:") return void res.writeHead(400).end();
+    const line = await open(url);
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const socket = url.protocol === "http:" ? line : keep(connectSafe({ socket: line, host, ALPNProtocols: ["http/1.1"], ...(!isIP(host) && { servername: host }) }));
     const { "proxy-connection": _, "proxy-authorization": __, connection: ___, ...headers } = req.headers;
     const going = request({ method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host, connection: "close" }, createConnection: () => socket });
     going.on("response", (answer) => {
@@ -234,17 +242,18 @@ export async function openGate(signal: AbortSignal, onSite: (host: string, refus
       res.writeHead(answer.statusCode!, rest);
       answer.pipe(res);
     });
-    going.on("error", () => res.destroy());
+    going.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, PLAIN).end("连不上这个网站。\n")));
     res.on("close", () => socket.destroy());
     req.pipe(going);
   };
+  const PLAIN = { "Content-Type": "text/plain; charset=utf-8", Connection: "close" };
   const failed = (error: unknown): [number, string] => (error instanceof Refused ? [403, error.message] : [502, "连不上这个网站。"]);
 
   const server = createServer((req, res) => {
     pass(req, res).catch((error) => {
       const [status, text] = failed(error);
       if (res.headersSent) res.destroy();
-      else res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", Connection: "close" }).end(`${text}\n`);
+      else res.writeHead(status, PLAIN).end(`${text}\n`);
     });
   });
   server.on("connection", keep);
@@ -264,12 +273,15 @@ export async function openGate(signal: AbortSignal, onSite: (host: string, refus
       client.end(`HTTP/1.1 ${status} ${status === 403 ? "Forbidden" : "Bad Gateway"}\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${text}\n`);
     });
   });
-  const close = () => {
+  const cut = () => {
     closed = true;
+    for (const socket of sockets) socket.destroy();
+  };
+  const close = () => {
     signal.removeEventListener("abort", close);
     server.close();
     server.closeAllConnections();
-    for (const socket of sockets) socket.destroy();
+    cut();
   };
   signal.addEventListener("abort", close, { once: true });
   await new Promise<void>((resolve, reject) => {
@@ -277,5 +289,5 @@ export async function openGate(signal: AbortSignal, onSite: (host: string, refus
     server.listen(0, "127.0.0.1", resolve);
   });
   if (signal.aborted) close();
-  return { port: (server.address() as AddressInfo | null)?.port ?? 0, close };
+  return { port: (server.address() as AddressInfo | null)?.port ?? 0, cut, close };
 }

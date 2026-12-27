@@ -1,5 +1,6 @@
-// 预览：点“采用”之前，先看到做好的样子。两种：能直接打开的网页，和 package.json 里有 dev 或 start 的项目。
+// 预览：点“采用”之前，先看到做好的样子。两种：能直接打开的网页，和要运行起来的项目（package.json 里有 dev 或 start 的，和 Python 写的网页）。
 // 看到的是“采用之后的样子”。网页由渐识渐行自己开门，只有这台电脑能进（127.0.0.1），端口由系统挑，不会撞。
+// 运行起来的程序默认能上网（2026-12-26 用户同意的，“设置”里能关），只通公网上的网站，连不上这台电脑和局域网，见 gate.ts。AI 自己看网页时不给（见 look.ts）。
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, rm } from "node:fs/promises";
@@ -9,8 +10,10 @@ import { dirname, extname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { depsIn, type Needs } from "./deps.ts";
+import { type Gate, openGate } from "./gate.ts";
 import { ProviderError } from "./providers/types.ts";
-import { layGuard, makeTemp, removeTemp, runNpm } from "./sandbox.ts";
+import { findPython } from "./python.ts";
+import { layGuard, makeTemp, removeTemp, type Run, runNpm, runPython } from "./sandbox.ts";
 import { fileAt, layOut } from "./workspace.ts";
 
 const HOST = "127.0.0.1";
@@ -54,6 +57,15 @@ const open = (server: Server, wanted = 0) => listen(server, wanted).catch((error
 /** 能看了。said 是运行的程序到现在说过的话，最后那一段。 */
 type OnReady = (url: string, said: () => string) => void;
 
+interface Opening {
+  /** 想用的端口。 */
+  port?: number;
+  /** 里面的程序能不能上网。启动的中途也可能被用户关掉，所以每次现问。 */
+  online?: () => boolean;
+  signal: AbortSignal;
+  onReady: OnReady;
+}
+
 /** 一直等到被停掉。 */
 const until = (signal: AbortSignal) => new Promise<void>((resolve) => {
   if (signal.aborted) resolve();
@@ -90,7 +102,7 @@ function send(res: ServerResponse, file: string, size: number, type: string, ran
   createReadStream(file, { start, end }).on("error", () => res.destroy()).pipe(res);
 }
 
-async function showStatic({ files }: Scene, wanted: number | undefined, signal: AbortSignal, onReady: OnReady): Promise<void> {
+async function showStatic({ files }: Scene, { port: wanted, signal, onReady }: Opening): Promise<void> {
   const page = firstPage(files.keys());
   if (!page) throw new ProviderError("preview_none");
   const folder = dirname(page);
@@ -164,25 +176,38 @@ async function waitForPage(pipes: string, port: number, over: () => boolean): Pr
   return over() ? undefined : [...asked][0];
 }
 
-/** 它自己说的网址里，有的带着固定的开头（例如 /app/），有的只认 localhost 这种写法，照它说的来。 */
+/** 它自己说的网址里，有的带着固定的开头（例如 /app/），有的只认 localhost 这种写法，照它说的来。写在引号里的不算：报错时会把代码也打出来。 */
 function addressOf(log: string, name: string, port: number): string {
-  const said = [...log.matchAll(/https?:\/\/(localhost|127\.0\.0\.1)(?::(\d+))?(\/[\w\-./~%]*)?/g)];
+  const said = [...log.matchAll(/(?<!["'`])https?:\/\/(localhost|127\.0\.0\.1)(?::(\d+))?(\/[\w\-./~%]*)?/g)];
   const mine = said.find(([, , where]) => where === name);
   return `http://${(mine ?? said[0])?.[1] ?? "localhost"}:${port}${mine?.[3]?.replace(/\.+$/, "") ?? "/"}`;
 }
 
 /** 起不来的原因，换成错误代码。 */
-function reasonOf(log: string): string {
-  if (/EUNSUPPORTED|Cannot find (module|package)|ERR_MODULE_NOT_FOUND|command not found|Could not resolve/i.test(log)) return "preview_missing";
+function reasonOf(log: string, online: boolean): string {
+  if (/EUNSUPPORTED|Cannot find (module|package)|ERR_MODULE_NOT_FOUND|command not found|Could not resolve|No module named/i.test(log)) return "preview_missing";
   if (/\bEPERM\b|\bEACCES\b|operation not permitted/i.test(log)) return "preview_blocked";
-  if (/ENOTFOUND|EAI_AGAIN/.test(log)) return "preview_offline";
-  if (/SyntaxError|ReferenceError|TypeError/.test(log)) return "preview_code";
+  if (/ENOTFOUND|EAI_AGAIN|gaierror|nodename nor servname/.test(log)) return online ? "preview_unreached" : "preview_offline";
+  if (/SyntaxError|ReferenceError|TypeError|NameError|ImportError|AttributeError|IndentationError/.test(log)) return "preview_code";
   return "preview_failed";
 }
 
-async function showScript(
-  jobDir: string, { files, deps }: Scene, script: string, wanted: number | undefined, signal: AbortSignal, onReady: OnReady,
-): Promise<void> {
+/** 几种常见的 Python 网页程序：不替用户开浏览器，不往外发统计，不盯着文件变化。端口用哪个都行，写上是为了日志里的网址对得上。 */
+const pythonEnv = (port: string) => ({
+  FLASK_RUN_PORT: port, UVICORN_PORT: port, GRADIO_SERVER_PORT: port, GRADIO_ANALYTICS_ENABLED: "False", MPLBACKEND: "Agg",
+  STREAMLIT_SERVER_PORT: port, STREAMLIT_SERVER_HEADLESS: "true", STREAMLIT_SERVER_FILE_WATCHER_TYPE: "none", STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false",
+});
+/** 先把 .venv 里那些小程序的位置改对：AI 自己装的，写死的是它那份副本里的位置。 */
+const PYTHON_START = `[ -d .venv ] && python -I "$FIX" .venv; eval "$1"`;
+
+/** 正开着的预览上网用的转接。 */
+const lines = new Set<Gate>();
+/** 用户关掉了“预览时能上网”：开着的马上断网，程序接着运行。 */
+export const cutLines = () => { for (const line of lines) line.cut(); };
+
+async function showScript(jobDir: string, { files, deps }: Scene, { script, python: isPython }: Needs, { port: wanted, online = () => false, signal, onReady }: Opening): Promise<void> {
+  const python = isPython ? findPython() : undefined;
+  if (isPython && !python) throw new ProviderError("python_missing");
   const show = join(jobDir, "show");
   const temp = await makeTemp();
   const guarded = layGuard(temp);
@@ -203,25 +228,33 @@ async function showScript(
     }
     visitor.pipe(inside).pipe(visitor);
   });
-  let run: ReturnType<typeof runNpm> | undefined;
+  let run: Run | undefined;
+  let line: Gate | undefined;
   /** 给用户看的原话，去掉又长又没用的路径。 */
   const said = () => (run?.log() ?? "").replaceAll(`${show}/`, "").replaceAll(show, "副本").replaceAll(temp, "临时文件夹").trim().slice(-MAX_REASON);
   try {
     await rm(show, { recursive: true, force: true, maxRetries: 5 });
     await layOut(files, show);
-    for (const path of depsIn(deps)) {
+    for (const path of depsIn(deps).filter((one) => (one === ".venv") === Boolean(python))) {
       if (signal.aborted) return;
       await mkdir(dirname(join(show, path)), { recursive: true });
       await promisify(execFile)("/bin/cp", ["-cR", join(deps, path), join(show, path)]);
     }
     const port = await open(gate, wanted);
+    // 停的时候先断网，等程序都停了再让出端口，所以不把 signal 交给它。
+    if (online()) {
+      lines.add(line = await openGate(new AbortController().signal, () => {}));
+      if (!online()) line.cut();
+    }
     if (signal.aborted) return;
-    run = runNpm({
-      args: ["run", script], copy: show, temp, signal: stopped,
+    const common = { copy: show, temp, gate: line?.port, signal: stopped };
+    const env = { PORT: String(port), HOST, ...guarded, BROWSER: "none", DO_NOT_TRACK: "1" };
+    run = python ? runPython({ ...common, python, script: PYTHON_START, args: [script!], env: { ...env, ...pythonEnv(String(port)) } }) : runNpm({
+      ...common, args: ["run", script!],
       env: {
-        PORT: String(port), HOST, ...guarded,
+        ...env,
         // 不替用户开浏览器，不往外发统计，不盯着文件变化。
-        BROWSER: "none", NEXT_TELEMETRY_DISABLED: "1", ASTRO_TELEMETRY_DISABLED: "1", DO_NOT_TRACK: "1", NX_DAEMON: "false",
+        NEXT_TELEMETRY_DISABLED: "1", ASTRO_TELEMETRY_DISABLED: "1", NX_DAEMON: "false",
         CHOKIDAR_USEPOLLING: "1", CHOKIDAR_INTERVAL: "60000", WATCHPACK_POLLING: "60000",
       },
     });
@@ -229,25 +262,26 @@ async function showScript(
     const exited = run.exited.then(() => { ended = true; });
     const name = await waitForPage(pipes, port, () => ended || signal.aborted);
     if (signal.aborted) return;
-    if (!name) throw new ProviderError(ended ? reasonOf(said()) : "preview_silent", said());
+    if (!name) throw new ProviderError(ended ? reasonOf(said(), online()) : "preview_silent", said());
     target = name;
     onReady(addressOf(run.log(), name, port), said);
     await Promise.race([exited, until(signal)]);
     if (!signal.aborted) throw new ProviderError("preview_died", said());
   } finally {
+    line?.cut();
     over.abort();
     gate.close();
     for (const socket of sockets) socket.destroy();
     await run?.exited;
+    if (line) lines.delete(line);
+    line?.close();
     await rm(show, { recursive: true, force: true, maxRetries: 5 }).catch(console.error);
     await removeTemp(temp).catch(console.error);
   }
 }
 
-/** 开着预览，一直到 signal 中断。port 是想用的端口。能看的时候调用 onReady；起不来、或者自己停了，就报错。 */
-export async function runPreview(
-  jobDir: string, scene: Scene, { script }: Needs, port: number | undefined, signal: AbortSignal, onReady: OnReady,
-): Promise<void> {
-  if (script) await showScript(jobDir, scene, script, port, signal, onReady);
-  else await showStatic(scene, port, signal, onReady);
+/** 开着预览，一直到 signal 中断。能看的时候调用 onReady；起不来、或者自己停了，就报错。 */
+export async function runPreview(jobDir: string, scene: Scene, needs: Needs, opening: Opening): Promise<void> {
+  if (needs.script) await showScript(jobDir, scene, needs, opening);
+  else await showStatic(scene, opening);
 }

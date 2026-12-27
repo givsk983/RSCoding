@@ -48,6 +48,8 @@ function patch(parent, items) {
   parent.parts = parts;
 }
 
+const sizeText = (bytes) => (bytes < 100_000 ? "不到 0.1 MB" : `${(bytes / 1_000_000).toFixed(1)} MB`);
+
 /** 加了几行、去掉几行。不知道的不写。 */
 function numbers({ add = 0, del = 0 } = {}) {
   if (!add && !del) return [];
@@ -384,7 +386,7 @@ export function openBench(id, { context, back }) {
   };
 
   function renderPage(job, visible) {
-    const { doing, url, alone, error, way, deps } = job.tryout ?? {};
+    const { doing, url, alone, error, way, deps, online } = job.tryout ?? {};
     const missing = way === "script" && (deps === "todo" || deps === "changed");
     const canOpen = job.status === "ready" && way && !doing && !(way === "script" && deps === "unsupported");
     const on = doing === "on";
@@ -429,9 +431,14 @@ export function openBench(id, { context, back }) {
 
     const note = (key, sig, ...nodes) => ({ key, sig, make: () => box("bench-note", ...nodes) });
     const parts = [];
+    const apk = running ? undefined : job.turns.at(-1).apk;
+    if (apk) {
+      parts.push(note("apk", [job.turns.length, apk], el("p", "", s.apk(sizeText(apk.size))), el("p", apk.stale ? "" : "muted", apk.stale ? s.apkStale : s.apkHow),
+        run(s.apkShow, () => operate(job, context(), "apk"), apk.stale ? "" : "primary")));
+    }
     if (on) {
       if (alone) parts.push(note("alone", url, el("p", "", s.alone), outside("button", s.outside)));
-      else parts.push(note("on", way, el("p", "faint", `${way === "script" ? j.tryout.scriptNote : j.tryout.staticNote}${s.frameNote}`)));
+      else parts.push(note("on", [way, online], el("p", "faint", `${way === "script" ? j.tryout.scriptNote(online) : j.tryout.staticNote}${s.frameNote}`)));
     } else if (doing) {
       parts.push(note("doing", [doing, framed], statusLine({ doing }, framed && doing === "starting" ? s.renewing : j.tryout[doing], close())));
     } else if (again) parts.push(note("doing", "again", statusLine({ doing: "starting" }, s.renewing)));
@@ -447,7 +454,7 @@ export function openBench(id, { context, back }) {
         parts.push(note("open", key,
           ...(missing ? [...(deps === "changed" ? [el("p", "muted", j.tryout.changed)] : []), ...installNotes(job.tryout)] : error ? [] : [el("p", "muted", s.canOpen)]),
           run(missing ? j.tryout.installAndPreview : error ? s.again : s.open, () => start(job, missing), "primary")));
-      } else parts.push(note("none", key, el("p", "muted", job.tryout && deps === "unsupported" ? unsupported(job.tryout) : s.noPage)));
+      } else if (!apk) parts.push(note("none", key, el("p", "muted", job.tryout && deps === "unsupported" ? unsupported(job.tryout) : s.noPage)));
       // 它自己正在问能不能装的，对话里已经问着了。
       if (job.tryout && !isWanting(job) && way !== "script" && (deps === "todo" || deps === "changed")) {
         parts.push(note("deps", key, ...installNotes(job.tryout), run(j.tryout.install, () => operate(job, context(), "install", { install: true }))));
@@ -548,7 +555,7 @@ export function openBench(id, { context, back }) {
     toggle.setAttribute("aria-expanded", String(sideShown()));
     renderPage(job, visible && sideShown());
     renderFiles(job);
-    const hasPage = framed || Boolean(job.tryout?.way) || !job.changes.length || job.status !== "ready";
+    const hasPage = framed || Boolean(job.tryout?.way || job.turns.at(-1).apk) || !job.changes.length || job.status !== "ready";
     const now = pane ?? (hasPage ? "page" : "files");
     node.dataset.pane = now;
     stage.hidden = !framed;

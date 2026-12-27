@@ -2,10 +2,10 @@
 // 一份可以是一件事的成果，也可以是项目现在的样子（见 opened.ts）。
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Job } from "./db.ts";
+import { getSetting, type Job, setSetting } from "./db.ts";
 import { installDeps, type Needs, needsOf } from "./deps.ts";
 import { jobsDir } from "./paths.ts";
-import { runPreview, type Way, wayOf } from "./preview.ts";
+import { cutLines, runPreview, type Way, wayOf } from "./preview.ts";
 import { ProviderError } from "./providers/types.ts";
 import { type Change, finished, reveal } from "./workspace.ts";
 
@@ -23,6 +23,10 @@ interface Tryout {
   url?: string;
   /** 想用的端口被占着，换了一个。 */
   moved?: boolean;
+  /** 里面的程序能上网。 */
+  online: boolean;
+  /** 有变化，告诉页面。 */
+  changed: () => void;
   /** 这个网页不许别的页面把它放进去，只能在浏览器里打开。 */
   alone?: boolean;
   /** 没装成、没起来的原因：代码对应 strings.zh.js 里的 errors，detail 是程序的原话。 */
@@ -33,6 +37,21 @@ interface Tryout {
 }
 
 const tryouts = new Map<string, Tryout>();
+
+/** 预览和打开项目时，里面的程序能不能上网。默认能，2026-12-26 用户同意的，只通公网上的网站（见 gate.ts）；在“设置”里能关。 */
+export const previewOnline = () => getSetting("preview_online") !== "off";
+/** 关掉时，开着的马上断网；打开的，从下一次打开开始算。 */
+export function setPreviewOnline(on: boolean): void {
+  setSetting("preview_online", on ? "on" : "off");
+  if (on) return;
+  cutLines();
+  for (const tryout of tryouts.values()) {
+    if (!tryout.doing || !tryout.online) continue;
+    tryout.online = false;
+    tryout.changed();
+  }
+}
+
 /** 看一遍副本需要什么不便宜，记下来；副本变了就忘掉。 */
 const known = new Map<string, { needs: Needs; way: Way | null }>();
 
@@ -53,9 +72,9 @@ export function look({ id, dir, changes }: Spot) {
 }
 
 /** 现在进行到哪一步。 */
-export function progressOf(id: string): Pick<Tryout, "doing" | "way" | "url" | "moved" | "alone" | "error"> {
-  const { doing = null, way = null, url, moved, alone, error } = tryouts.get(id) ?? {};
-  return { doing, way, url, moved, alone, error };
+export function progressOf(id: string): Pick<Tryout, "doing" | "way" | "url" | "moved" | "alone" | "error" | "online"> {
+  const { doing = null, way = null, url, moved, alone, error, online } = tryouts.get(id) ?? {};
+  return { doing, way, url, moved, alone, error, online: doing ? online! : previewOnline() };
 }
 
 /** 页面要显示的。正在做的和已经采用的，不装也不预览。 */
@@ -63,8 +82,8 @@ export function tryoutState(job: Job) {
   if (job.status !== "ready" && job.status !== "stopped") return null;
   try {
     const { needs, way } = look(spotOf(job));
-    const { doing, url, alone, error } = progressOf(job.id);
-    return { ...needs, way: job.status === "ready" && job.changes.length ? way : null, doing, url, alone, error };
+    const { doing, url, alone, error, online } = progressOf(job.id);
+    return { ...needs, way: job.status === "ready" && job.changes.length ? way : null, doing, url, alone, error, online };
   } catch {
     return null; // 还没复制好就停下了，或者副本被手动删了
   }
@@ -119,7 +138,7 @@ export function beginTryout(
 
   const abort = new AbortController();
   const { signal } = abort;
-  const tryout: Tryout = { way, doing: "starting", abort, over: Promise.resolve() };
+  const tryout: Tryout = { way, doing: "starting", online: previewOnline(), changed, abort, over: Promise.resolve() };
   const step = (doing: Tryout["doing"], url?: string) => {
     Object.assign(tryout, { doing, url });
     changed();
@@ -142,10 +161,14 @@ export function beginTryout(
         forgetNeeds(id);
       }
       if (preview && !signal.aborted) {
+        tryout.online = previewOnline(); // 装依赖的时候，用户可能动过开关
         step("starting");
-        await runPreview(dir, { files: finished(dir, spot.changes), deps: join(dir, "work") }, needs, port, signal, (url) => {
-          tryout.moved = Boolean(port) && new URL(url).port !== String(port);
-          show(url).catch(console.error);
+        await runPreview(dir, { files: finished(dir, spot.changes), deps: join(dir, "work") }, needs, {
+          port, online: () => tryout.online, signal,
+          onReady: (url) => {
+            tryout.moved = Boolean(port) && new URL(url).port !== String(port);
+            show(url).catch(console.error);
+          },
         });
       }
     } catch (failure) {

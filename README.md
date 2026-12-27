@@ -43,6 +43,7 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 - Claude works with Claude Code's own tools and protections. Going online is checked by its automatic review first, and anything outside the copy stops and asks you. The review is done by an AI too and can be wrong. You can switch back to the stricter setup in Settings.
 - GPT works with Codex's own tools, and Gemini with a small set of tools from this app. Both run inside the app's sandbox. They can search, open public websites and install npm dependencies by themselves. They cannot reach other programs on your Mac or devices on your local network.
 - GPT and Gemini have no automatic review, so they could carry project content online. You can turn network access off for each of them in Settings. With it off, you are asked before dependencies are installed unless you allowed it for that task.
+- Programs you run with Preview or Open Project can reach public websites too, but nothing else on your Mac or local network. You can turn this off in Settings.
 - A per-project switch, **放开干活** (Work freely), also lets GPT and Gemini use the developer tools installed on your Mac. It is off by default, and the risks are explained before you turn it on.
 
 ### One-to-one chat
@@ -87,8 +88,8 @@ To try it in a browser without building the app, run `npm start`. In this mode t
 
 - Mac only, and Chinese interface only.
 - The new main screen, network access for GPT and Gemini, and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
-- Installing dependencies and previewing work for web pages and Node.js projects that use npm.
-- Android apps cannot be packaged yet.
+- Installing dependencies and previewing work for web pages, Node.js projects that use npm, and Python web apps that use `requirements.txt` or `pyproject.toml`.
+- Android apps can be packaged, but this has only been tried once, offline, with a stand-in AI. The package has not been installed on a phone yet.
 - It can already change its own source code, but you still have to rebuild and reinstall the app yourself afterwards.
 
 ## Tests

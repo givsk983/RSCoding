@@ -5,16 +5,18 @@ import t from "/strings.zh.js";
 
 const s = t.jobs.tryout;
 /** 换个做法就可能好的，可以交给 AI 看看原因。 */
-const FIXABLE = ["preview_missing", "preview_blocked", "preview_offline", "preview_code", "preview_failed", "preview_silent", "preview_died",
+const FIXABLE = ["preview_missing", "preview_blocked", "preview_offline", "preview_unreached", "preview_code", "preview_failed", "preview_silent", "preview_died",
   "deps_mismatch", "deps_conflict", "deps_git", "deps_gone"];
 
 const openReasons = new Set(); // 用户点开过的原话，重画时还开着
 
 /** 下载安装别人写的程序之前，说清楚装什么、从哪来、装在哪。words 是说法不一样的地方。 */
-export const installNotes = ({ count, hosts, skipped, lock, fresh }, words = s) => [
+export const installNotes = ({ count, hosts, skipped, lock, fresh, python, online, way }, words = s) => [
   el("p", "", lock ? s.whatFresh(fresh, lock, hosts) : s.what(count, hosts)),
+  ...(python ? [el("p", "muted", s.more)] : []),
   ...(lock ? [el("p", "muted", words.lockNote(lock))] : []),
   el("p", "muted", words.safe),
+  ...(online && way === "script" ? [el("p", "muted", s.online)] : []),
   ...(skipped.length ? [el("p", "muted", s.skipped(skipped))] : []),
 ];
 
@@ -77,7 +79,7 @@ export async function openProject(context) {
 export function renderOpened(context) {
   const { board: { id }, opened } = context.data;
   if (!opened) return [];
-  const { doing, way, error, moved, stale } = opened;
+  const { doing, way, error, moved, stale, online } = opened;
   const refused = refusals.get(id);
   const run = (label, work, className) => button(label, async ({ target }) => {
     target.disabled = true;
@@ -94,7 +96,7 @@ export function renderOpened(context) {
     const stop = run(s.stop, () => context.act("close").catch((failure) => { refusals.set(id, errorText(failure)); context.redraw(); }), "link");
     notes.push(statusLine(opened, o[doing] ?? s[doing], ...(doing === "on" ? [open(o.again, "link")] : []), stop));
     if (stale) notes.push(el("p", "stale", o.stale));
-    if (doing === "on") notes.push(el("p", "muted small", moved ? o.moved : way === "script" ? o.scriptNote : o.staticNote));
+    if (doing === "on") notes.push(el("p", "muted small", moved ? o.moved : way === "script" ? o.scriptNote(online) : o.staticNote));
   } else if (error && !refused) {
     notes.push(...errorNotes(id, error, o.words(errorText(new Error(error.code))), t.crew.discuss, context.discuss));
   }

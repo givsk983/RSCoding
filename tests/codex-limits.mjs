@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { wideChecks } from "./fakes/wide.mjs";
-import { checker, outsidePipe, pipesLeft, sneaks, TALK } from "./lib.mjs";
+import { checker, outsidePipe, pipesLeft, sneaks, TALK, TALKED } from "./lib.mjs";
 
 const { ok, end } = checker("真的 Codex 关不关得住");
 const BUNDLED = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
@@ -126,7 +126,7 @@ try {
     shell(TALK),
   ]);
   const [able, patched, seen, daily, talked] = inside.results;
-  ok(/服务通了/.test(talked), "能开本机的服务，别的程序连得上", talked);
+  ok(TALKED.test(talked), "能开本机的服务，别的程序连得上", talked);
   ok(["一1", "二2", "三3", "四4", "五5", "六6", "七7", "八8", "九9"].every((word) => daily.includes(word)), "平时写代码的那些写法都能用", daily);
   ok(/里面的/.test(able) && /pass 1/.test(able) && /\\n\d+\.\d+\.\d+\\n/.test(able) && /git version/.test(able) && /AGENTS\.md\\na\.png/.test(able) && /\{\}/.test(able), "能看、能跑测试、能用 git 和 npm", able);
   ok(readFileSync(join(work, "a.txt"), "utf8") === "改过的\n" && readFileSync(join(work, "new.txt"), "utf8") === "新的\n", "能改文件", patched);

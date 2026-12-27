@@ -22,6 +22,8 @@ export const projectsDir = join(dataDir, "projects");
 export const backupsDir = join(dataDir, "backups");
 /** 给副本装依赖时，npm 下载过的包。 */
 export const npmCacheDir = join(dataDir, "npm-cache");
+/** 给副本装 Python 的依赖时，pip 下载过的包。 */
+export const pipCacheDir = join(dataDir, "pip-cache");
 /** 讨论前给 AI 看的临时副本，看完就删。 */
 export const looksDir = join(dataDir, "looks");
 

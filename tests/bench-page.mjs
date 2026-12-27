@@ -194,6 +194,17 @@ try {
   await click("退回", ".bench");
   await until('document.querySelector(".bench").dataset.state==="ready"');
   ok(readFileSync(join(folder, "index.html"), "utf8").includes("旧的") && await shown(".bench form"), "退回后项目变回原来的，对话还在");
+  // ---------- 安卓安装包 ----------
+  const app3 = await work('fs.mkdirSync(cwd+"/app/build",{recursive:true});w("app/build/a.apk","x".repeat(2345678));w(".gitignore","build/");w("Main.java","1")');
+  await page.load(`${app.O}/?apk#board/${board}/${app3.id}`);
+  await until('document.querySelector(".bench")?.innerText.includes("安装包打包好了")');
+  ok((await text(".bench-result")).includes("2.3 MB") && !(await text(".bench-result")).includes("没有能打开的网页"), "成品里说得出有安装包、多大", await text(".bench-result"));
+  await click("在访达里找到安装包", ".bench");
+  for (let i = 0; i < 100 && !existsSync(join(app.home, "open.log")); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  ok(readFileSync(join(app.home, "open.log"), "utf8").includes("-R ") && !(await text(".bench")).includes("找不到"), "点了就在访达里选中它");
+  await app3.act("discard");
+  await page.load(`${app.O}/?back2#board/${board}/${one.id}`);
+  await until('document.querySelector(".bench")?.dataset.state==="ready"');
   // ---------- 刚插完话，后台就断了 ----------
   await type('脚本:text("慢慢做");await until("不会有")');
   await send();
