@@ -16,7 +16,8 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 - Click **新的一件事** (New task), pick a project and an AI, and write one sentence. The AI starts right away. You do not need to plan or add a to-do first.
 - Each task is one continuous conversation. You see what the AI says, the files it reads and changes, and the commands it runs. You can add a comment, stop it, or switch to a different AI.
 - When it is done, a card lists the changed files with **采用** (Accept) and **不要了** (Discard). After accepting you can keep talking in the same conversation.
-- The right side shows the finished page or the changed lines. You can hide it.
+- The right side shows the finished page or the changed lines, so you can preview before you accept. You can hide it.
+- Three rings in the bottom left show how much of each AI plan is left, and warn you when one is running low.
 
 ### Discuss with several AIs
 
@@ -24,7 +25,7 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 - After each round, a model you choose sums up what everyone agrees on, where they differ, and what is waiting for your decision.
 - New ideas are added to a mind map and a to-do list. When the discussion changes an existing item, it is reworded, moved or merged, and you can undo that.
 - The AIs can work from an overview of your project folder, so they know what already exists.
-- Only you decide what gets built.
+- Only you decide what gets built. Choose right on the mind map: **要做** (Do it), **以后做** (Later) or **不做** (No).
 
 ### Let an AI build it
 
@@ -32,7 +33,8 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 - The AI works in a copy of your project. Your own files stay as they are until you click **采用** (Accept).
 - Up to 3 tasks can run at the same time. If your project has changed in the meantime, the changes are merged. If they conflict, nothing is changed and you are told which files are affected.
 - The AI stops to ask when only you can decide.
-- It can run the project's own Node.js tests, and open the web page it made to check it.
+- It can run the project's own Node.js and Python tests, and open the web page it made to check it.
+- With Java and the Android SDK installed, it can package an Android app and hand you the APK.
 - Problems it runs into are reported back to the discussion.
 - You can send screenshots to Claude and GPT, with the first message or later.
 - Every accept and restore saves a version, so you can go back.
@@ -41,9 +43,9 @@ It is a Mac app that runs on your own computer and uses the AI subscriptions you
 
 - AI-written code runs inside a macOS sandbox. It can only change its own copy, and it cannot read your other personal files or chat history.
 - Claude works with Claude Code's own tools and protections. Going online is checked by its automatic review first, and anything outside the copy stops and asks you. The review is done by an AI too and can be wrong. You can switch back to the stricter setup in Settings.
-- GPT works with Codex's own tools, and Gemini with a small set of tools from this app. Both run inside the app's sandbox. They can search, open public websites and install npm dependencies by themselves. They cannot reach other programs on your Mac or devices on your local network.
+- GPT works with Codex's own tools, and Gemini with a small set of tools from this app. Both run inside the app's sandbox. They can search, open public websites and install npm and Python dependencies by themselves. They cannot reach other programs on your Mac or devices on your local network.
 - GPT and Gemini have no automatic review, so they could carry project content online. You can turn network access off for each of them in Settings. With it off, you are asked before dependencies are installed unless you allowed it for that task.
-- Programs you run with Preview or Open Project can reach public websites too, but nothing else on your Mac or local network. You can turn this off in Settings.
+- Programs you run with **预览** (Preview) or **打开项目** (Open project) can reach public websites too, but nothing else on your Mac or local network. You can turn this off in Settings.
 - A per-project switch, **放开干活** (Work freely), also lets GPT and Gemini use the developer tools installed on your Mac. It is off by default, and the risks are explained before you turn it on.
 
 ### One-to-one chat
@@ -87,9 +89,9 @@ To try it in a browser without building the app, run `npm start`. In this mode t
 ## Not there yet
 
 - Mac only, and Chinese interface only.
-- The new main screen, network access for GPT and Gemini, and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
+- The new main screen, network access for GPT, Gemini and previews, Python projects, and **放开干活** (Work freely) are new. So far they have only been tested with stand-in AIs, not real accounts.
 - Installing dependencies and previewing work for web pages, Node.js projects that use npm, and Python web apps that use `requirements.txt` or `pyproject.toml`.
-- Android apps can be packaged, but this has only been tried once, offline, with a stand-in AI. The package has not been installed on a phone yet.
+- Android apps can be packaged, but this has only been tried offline with a very small sample project. The package has not been installed on a phone yet.
 - It can already change its own source code, but you still have to rebuild and reinstall the app yourself afterwards.
 
 ## Tests
